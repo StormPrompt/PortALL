@@ -5,7 +5,7 @@
 [![Downloads](https://img.shields.io/github/downloads/StormPrompt/PortALL/total?style=flat&color=007ec6)](https://github.com/StormPrompt/PortALL/releases)
 [![License: MIT](https://img.shields.io/github/license/StormPrompt/PortALL?style=flat&color=007ec6)](LICENSE)
 ![Python 3](https://img.shields.io/badge/Python-3%20(Zero%20Deps)-007ec6?style=flat)
-![Platform](https://img.shields.io/badge/Platform-Linux%20x86__64%20%7C%20Live%20USB-007ec6?style=flat)
+![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%2011%20WSL2%20%7C%20Win%2FMac%20USB-007ec6?style=flat)
 
 Single-file Python 3 local web wizard (`http://127.0.0.1:8765`, zero pip dependencies) for PlayStation Portal (`Q-HEN`, `qLiteOut`-style Temporary Root, and optional `qRemoteLan`).
 
@@ -16,7 +16,7 @@ PortALL wraps [TheOfficialFloW/Q-HEN](https://github.com/TheOfficialFloW/Q-HEN) 
 > - **Supported hardware ONLY:** Original **16 GB** PlayStation Portal (`CFI-Y1000`, `CFI-Y1001`, `CFI-Y1016`) on stock firmware **`6.0.0` to `7.3.0`**. Factory units below `6.0.0` must update to `6.0.0` through Q-HEN's proxy first (never connect them to normal Wi-Fi).
 > - **128 GB models (`CFI-Y2100`, `CFI-Y2105`, `CFIJ-18100`) are NOT supported and will brick.** PortALL checks the model at the Safety Gate and blocks them automatically.
 > - **Nothing bundled or re-hosted:** No Sony firmware, keys, or paid APKs are included. All upstream binaries, firmware, GSIs, and open-source APKs download straight from their original authors.
-> - **Note on development:** PortALL's wrapper code, UI, and docs were written with LLM assistance and checked with a 28-test local simulator plus live hardware tests on a Linux Mint 27 Live USB (`7.3.0` Portal). All actual exploits, unlock binaries, and Android 15 GSI tools come straight from upstream [Q-HEN](https://github.com/TheOfficialFloW/Q-HEN) (SHA-256 verified) and [psportal-6.0.0-root](https://github.com/milh0usec/psportal-6.0.0-root).
+> - **Note on development:** PortALL's wrapper code, UI, and docs were written with LLM assistance and checked with a 34-test local simulator plus live hardware tests on a Linux Mint 27 Live USB and Windows 11 Pro (Native + WSL2 Ubuntu 24.04 on a `7.3.0` Portal). All actual exploits, unlock binaries, and Android 15 GSI tools come straight from upstream [Q-HEN](https://github.com/TheOfficialFloW/Q-HEN) (SHA-256 verified) and [psportal-6.0.0-root](https://github.com/milh0usec/psportal-6.0.0-root).
 
 ---
 
@@ -35,7 +35,7 @@ wget -O portall.py https://raw.githubusercontent.com/StormPrompt/PortALL/main/po
 3. Click **`2. Prepare Offline Cache (~3-6m)`** while online to save Sony `8.0.0.pup` and Google's Android 15 GSI locally so you can run the unlock offline.
 4. Pick a mode or tool and follow the on-screen steps.
 
-> **On Windows or macOS?** Boot a [Linux Mint 27 Live USB](#windows--macos-users-linux-mint-27-live-usb) (doesn't touch your drive) and run the same command above.
+> **On Windows 11?** You can run PortALL right inside **[WSL2 Ubuntu 24.04](#windows-11-wsl2-full-mode-no-reboot)** (full unlock + automatic Windows USB bridging, no Live USB reboot needed), run **Native Windows/macOS** for USB tools (`Install Apps`, `Play Protect`, `Extra Storage`), or boot a **[Linux Mint 27 Live USB](#linux-mint-27-live-usb-offline-wi-fi-ap)** for the 100% offline Wi-Fi hotspot.
 
 <details>
 <summary><strong>CLI Flags</strong></summary>
@@ -76,7 +76,7 @@ python3 portall.py --port 8765 --no-browser   # Custom port / don't auto-open br
 | **Safe Update to 6.0.0** | Stock `<6.0.0` • Online Proxy | **Untested** | Optional first step for factory Portals below `6.0.0` (skip if already `6.0.0-7.3.0`). Runs `qhen_serve` online (`--proxy` recommended, or Wi-Fi AP) capped at `6.0.0` while blocking `8.0.0+` and checking for `Fetching info.json` before you tap Download. |
 | **Temporary Root** | Stock `6.0.0-7.3.0` • RAM-Only | **Tested** | RAM-only root over offline `PortALL` Wi-Fi AP (or LAN Proxy). Restores internal DualSense USB hub (`hubPowerCtrl=0`), includes a Wi-Fi APK installer/launcher and optional [qRemoteLan](https://github.com/hydraxis0/qRemoteLan) support. Reverts on reboot. |
 | **Permanent Unlock** | Stock `6.0.0-7.3.0` • Bootloader | **Untested*** | Offline `8.0.0.pup` decrypt via `adb reverse`, model and battery (`>=60%`) checks plus `qhen_unlock --dry-run` at the mandatory Step 7 Safety Gate, bootloader unlock, Android 15 GSI build, and USB Recovery sideload. |
-| **Install Apps** | Android 15 • USB | **Untested** | Batch-install free open-source Remote Play clients and Portal tools (Portal Launcher, PeaSyo, Chiaki-ng Android Extended, PS5Upload, Moonlight, Artemis, Better xCloud, F-Droid, Obtainium) or local `.apk` files with update detection and a storage budget bar (`~6.3 GB`, or `~8.8 GB` with `/sdcard/Extra`). |
+| **Install Apps** | Android 15 • USB | **Untested** | Batch-install free open-source Remote Play clients and Portal tools (Portal Launcher, PS Portal Console [Chinese UI only], PeaSyo, Chiaki-ng Android Extended, PS5Upload, Moonlight, Artemis, Better xCloud, F-Droid, Obtainium) or local `.apk` files with update detection and a storage budget bar (`~6.3 GB`, or `~8.8 GB` with `/sdcard/Extra`). |
 | **Update Android 15** | Android 15 • USB | **Untested** | **Fastbootd Quick Update** (`--gsi --images`, flashes only `system` and `vbmeta_system`, keeps `/sdcard/Extra` and user data) or **Full Recovery OTA** (`--gsi --no-wipe`). |
 | **Revert to Stock Firmware** | Android 15 • USB | **Untested** | Builds a signed Sony `8.0.0` stock OTA (`--stock` only, keeps Q-HEN unlock/recovery and never exposes `--unpatched`). |
 | **Play Protect Certification** | Android 15 • USB | **Untested** | Reads your decimal GSF Android ID from `Checkin.xml`, pauses while you submit it to `google.com/android/uncertified/`, then triggers GMS check-in and clears old compliance caches. |
@@ -88,18 +88,56 @@ python3 portall.py --port 8765 --no-browser   # Custom port / don't auto-open br
 
 ## Requirements
 
-- **Linux `x86_64`** (Linux Mint 27, Ubuntu 24.04 to 26.04 LTS, Debian, Pop!_OS, or a **Linux Mint 27 Live USB** from Windows/macOS).
+- **Linux `x86_64`** (Linux Mint 27, Ubuntu 24.04 to 26.04 LTS, Debian, Pop!_OS, or a **Linux Mint 27 Live USB**), **Windows 11 + WSL2 Ubuntu 24.04** (Full Mode via LAN Proxy + Windows USB), or **Native Windows / macOS** (USB tools only: Install Apps, Play Protect, Extra Storage).
 - **Python 3** (standard library only, no `pip` packages needed for PortALL itself).
 - **~10 GB free disk space** (for cached `8.0.0.pup`, Android 15 GSI, and OTA builds).
-- **Wi-Fi adapter with AP mode** (recommended for the offline `PortALL` hotspot), or same-LAN Wi-Fi using **LAN HTTP Proxy (`--proxy`)**.
+- **Wi-Fi adapter with AP mode** (recommended on Linux for the offline `PortALL` hotspot), or same-LAN Wi-Fi using **LAN HTTP Proxy (`--proxy`)** (default on Windows 11 WSL2).
 - **Data-capable USB-C cable** for Android 15 sideloading and USB tools.
 - **At least 60% battery** on the Portal before Permanent Unlock (plug in if close).
 
 ---
 
-## Windows & macOS Users (Linux Mint 27 Live USB)
+## Windows & macOS Users
 
-`Q-HEN` builds Linux `ext4` images and runs a local Wi-Fi AP using `dnsmasq`, `iptables`, and `NetworkManager`, which Windows and macOS don't support natively. Booting a **Linux Mint 27 Live USB** is the easiest way to run PortALL without touching your main OS:
+PortALL now gives Windows and macOS users three clean ways to run, depending on what you need:
+
+### Native Windows / macOS (USB Tools Only, Zero WSL)
+Already unlocked on Android 15 and just want to install apps, certify Play Protect, or add `/sdcard/Extra`? Run straight in PowerShell or macOS Terminal:
+
+```powershell
+curl.exe -L -o portall.py https://raw.githubusercontent.com/StormPrompt/PortALL/main/portall.py
+python portall.py
+```
+
+*(If Python 3 isn't installed on Windows yet, run `winget install Python.Python.3.13` once and reopen PowerShell.)*
+
+Click **`1. First-Time Setup (~30s)`** and PortALL downloads official Google Platform-Tools (`adb` and `fastboot`) automatically into `~/portall-work/platform-tools/`.
+
+### Windows 11 WSL2 Full Mode (No Reboot)
+If you want **Temporary Root**, **Safe Update to 6.0.0**, **Permanent Unlock**, or **Android 15 updates/reverts** on Windows 11 without booting a Linux USB:
+
+1. Open PowerShell once and install Ubuntu 24.04 on WSL2 (skip if already installed):
+   ```powershell
+   wsl --install -d Ubuntu-24.04
+   ```
+2. Inside the **Ubuntu-24.04** terminal, run:
+   ```bash
+   wget -O portall.py https://raw.githubusercontent.com/StormPrompt/PortALL/main/portall.py && python3 portall.py
+   ```
+3. PortALL automatically detects WSL2 and:
+   - Opens `http://127.0.0.1:8765` in your Windows browser.
+   - Isolates WSL wireless `adb` on port `5038` so it never hangs fighting Windows `adb.exe` on port `5037`.
+   - Downloads and uses Windows `adb.exe` and `fastboot.exe` for all USB steps (`sideload`, Install Apps, Fastbootd updates, Play Protect, Extra Storage) with automatic `wslpath -w` path conversion (no `usbipd` needed).
+   - Defaults Wi-Fi modes to air-gapped **LAN HTTP Proxy** (`--proxy` with `QHEN_OFFLINE=1` for Temporary Root and Permanent Unlock), auto-detects if WSL2 is still in NAT mode (giving a 1-click `.wslconfig` `networkingMode=mirrored` command), gives a 1-click self-elevating PowerShell firewall command for TCP port `8080`, and shows a live **Portal Proxy Setup Card** with your exact Wi-Fi SSID, Security, IP, and Port.
+4. **Relaunching later from Windows PowerShell** takes one line:
+   ```powershell
+   wsl -d Ubuntu-24.04 -- bash -lc "cd ~ && python3 portall.py"
+   ```
+5. **Zero-internet tip:** After clicking **`2. Prepare Offline Cache`** while online, you can connect both your Windows PC and Portal to an offline router (WAN cable unplugged) so Sony's servers are physically unreachable while running Temporary Root or Permanent Unlock over WSL2 LAN Proxy.
+
+### Linux Mint 27 Live USB (Offline Wi-Fi AP)
+
+If you want the **100% offline air-gapped `PortALL` Wi-Fi hotspot** (recommended for Permanent Unlock) without installing Linux, boot a **Linux Mint 27 Live USB**:
 
 ### 1. Pick an Edition & USB Stick
 - **16 GB+ RAM PC:** [Linux Mint 27 Cinnamon](https://linuxmint.com/download.php) (Ubuntu 26.04 base, Linux kernel 7.0 with modern laptop Wi-Fi drivers, `NetworkManager`, and passwordless `sudo`).
@@ -160,6 +198,7 @@ PortALL is just a local GUI wrapper. All credit for the exploits, unlock tools, 
 - [qRemoteLan](https://github.com/hydraxis0/qRemoteLan) by hydraxis0
 - **Free & Open-Source Apps** (downloaded straight from each author's release page):
   - [Portal Launcher](https://github.com/kyozxx/Portal-Launcher) by kyozxx
+  - [PS Portal Console](https://github.com/Axixi2233/psportal-console) by Axixi2233 *(Chinese UI only)*
   - [PeaSyo](https://github.com/Geocld/PeaSyo-rs) by Geocld
   - [Chiaki-ng Android Extended](https://github.com/SalamiTheMan/chiaki-ng-android-extended) by SalamiTheMan
   - [PS5Upload](https://github.com/phantomptr/ps5upload) by phantomptr

@@ -13,6 +13,7 @@ import ipaddress
 import json
 import os
 import pathlib
+import queue
 import re
 import secrets
 import select
@@ -22,6 +23,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import urllib.error
@@ -43,6 +45,8 @@ DECRYPTED_ZIP = QHEN_DIR / "PS_Portal_remote_player_8.0.0.zip"
 LOGS_DIR = WORK_DIR / "logs"
 QREMOTELAN_DIR = WORK_DIR / "qRemoteLan"
 QREMOTELAN_META = QREMOTELAN_DIR / ".portall_tag"
+PLATFORM_TOOLS_DIR = WORK_DIR / "platform-tools"
+WIN_PLATFORM_TOOLS_DIR = WORK_DIR / "win-platform-tools"
 SESSION_TOKEN = secrets.token_hex(16)
 
 MIN_DISK_GB = 10
@@ -50,6 +54,29 @@ PORTAL_USABLE_MB = 6300
 INSTALL_EXPANSION = 2.2
 BLOCKED_MODELS = ("CFI-Y2100", "CFI-Y2105", "CFIJ-18100")
 AP_SSID = "PortALL"
+PLATFORM_TOOLS_URLS = {
+    "windows": "https://dl.google.com/android/repository/platform-tools-latest-windows.zip",
+    "macos": "https://dl.google.com/android/repository/platform-tools-latest-darwin.zip",
+}
+NATIVE_WIN_MAC_MODES = ("usb_apps", "play_protect", "extra_storage")
+WSL_ADB_PORT = "5038"
+WSL_FIREWALL_CMD = (
+    "Start-Process powershell -Verb RunAs -ArgumentList '-NoExit','-Command',\""
+    "Remove-NetFirewallHyperVRule -Name 'PortALL-QHEN-8080' -ErrorAction SilentlyContinue; "
+    "New-NetFirewallHyperVRule -Name 'PortALL-QHEN-8080' -DisplayName 'PortALL Q-HEN Proxy (8080)' "
+    "-VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Direction Inbound -Protocol TCP "
+    "-LocalPorts 8080 -RemoteAddresses LocalSubnet -Action Allow; "
+    "Remove-NetFirewallRule -DisplayName 'PortALL Q-HEN Proxy (8080)' -ErrorAction SilentlyContinue; "
+    "New-NetFirewallRule -DisplayName 'PortALL Q-HEN Proxy (8080)' -Direction Inbound "
+    "-Protocol TCP -LocalPort 8080 -RemoteAddress LocalSubnet -Action Allow\""
+)
+WSL_MIRRORED_CMD = (
+    "$cfg = \"$env:USERPROFILE\\.wslconfig\"; "
+    "if (!(Test-Path $cfg) -or -not ((Get-Content $cfg -Raw) -match 'networkingMode\\s*=\\s*mirrored')) "
+    "{ Add-Content -Path $cfg -Value \"`r`n[wsl2]`r`nnetworkingMode=mirrored\" }; wsl --shutdown"
+)
+ADB_PUSH_CHUNK_BYTES = 40 * 1024 * 1024  # 40 MiB chunks (guards against >50 MB Portal USB-C truncation)
+ADB_PUSH_CHUNK_THRESHOLD = 45 * 1024 * 1024
 MITMPROXY_VERSION = "12.3.1"
 MITMPROXY_TAR_URL = (
     f"https://downloads.mitmproxy.org/{MITMPROXY_VERSION}/"
@@ -153,6 +180,20 @@ FREE_APP_CATALOG = [
         "avoid": ["quiet-pad", "debug"],
     },
     {
+        "id": "psportal_console",
+        "name": "PS Portal Console",
+        "author": "Axixi2233",
+        "category": "Stock Firmware Sidebar",
+        "desc": "Lightweight (~108 KB, Chinese UI only) Liquid Glass sidebar for stock Temporary Root with Wi-Fi switcher, USB-C ADB toggle, Vol+/Vol- shortcut, and QR APK upload.",
+        "est_mb": 0.1,
+        "source": "github",
+        "repo": "Axixi2233/psportal-console",
+        "url_home": "https://github.com/Axixi2233/psportal-console",
+        "match": "psportal-console",
+        "prefer": ["psportal-console"],
+        "avoid": ["debug"],
+    },
+    {
         "id": "peasyo",
         "name": "PeaSyo",
         "author": "Geocld",
@@ -186,7 +227,7 @@ FREE_APP_CATALOG = [
         "name": "PS5Upload",
         "author": "phantomptr",
         "category": "Jailbroken PS5 + Remote Play",
-        "desc": "All-in-one jailbroken PS5 companion with built-in Remote Play (no PSN required).",
+        "desc": "All-in-one jailbroken PS5 companion with built-in Remote Play (no PSN required; v14.0.22+ adds native Portal controls & adaptive triggers).",
         "est_mb": 22,
         "source": "github",
         "repo": "phantomptr/ps5upload",
@@ -369,7 +410,7 @@ PORTAL_INJECT_SCRIPT = r"""<script>
 
 
 def set_work_dir(path_str):
-    global WORK_DIR, QHEN_DIR, CACHE_DIR, APK_DIR, META_FILE, UI_META_FILE, DECRYPTED_ZIP, LOGS_DIR, QREMOTELAN_DIR, QREMOTELAN_META
+    global WORK_DIR, QHEN_DIR, CACHE_DIR, APK_DIR, META_FILE, UI_META_FILE, DECRYPTED_ZIP, LOGS_DIR, QREMOTELAN_DIR, QREMOTELAN_META, PLATFORM_TOOLS_DIR, WIN_PLATFORM_TOOLS_DIR
     WORK_DIR = pathlib.Path(path_str).expanduser().resolve()
     QHEN_DIR = WORK_DIR / "Q-HEN"
     CACHE_DIR = WORK_DIR / "offline-cache"
@@ -380,6 +421,8 @@ def set_work_dir(path_str):
     LOGS_DIR = WORK_DIR / "logs"
     QREMOTELAN_DIR = WORK_DIR / "qRemoteLan"
     QREMOTELAN_META = QREMOTELAN_DIR / ".portall_tag"
+    PLATFORM_TOOLS_DIR = WORK_DIR / "platform-tools"
+    WIN_PLATFORM_TOOLS_DIR = WORK_DIR / "win-platform-tools"
 
 
 def resolve_qhen_bin(name):
@@ -525,12 +568,15 @@ def qremotelan_status():
         except OSError:
             frida_cached = False
     venv_ready = (QREMOTELAN_DIR / ".venv/bin/python").is_file() or (QREMOTELAN_DIR / ".venv/bin/python3").is_file()
+    ps5_payload = QREMOTELAN_DIR / "ps5/dist/qremotelan.elf"
     return {
         "installed": bool(script),
         "tag": tag,
         "frida_cached": frida_cached,
         "venv_ready": venv_ready,
         "dir": str(QREMOTELAN_DIR),
+        "ps5_payload": str(ps5_payload),
+        "ps5_payload_exists": ps5_payload.is_file(),
     }
 
 
@@ -561,6 +607,8 @@ def save_ui_meta_key(key, value):
 
 def detect_live_usb(path=None, mounts_path="/proc/mounts"):
     """Return True if path sits on a volatile Live-USB filesystem (overlay/tmpfs/squashfs/aufs)."""
+    if sys.platform != "linux":
+        return False
     try:
         target = pathlib.Path(path or WORK_DIR)
         while not target.exists() and target.parent != target:
@@ -582,6 +630,276 @@ def detect_live_usb(path=None, mounts_path="/proc/mounts"):
         return best_fs in ("overlay", "tmpfs", "squashfs", "aufs")
     except Exception:
         return False
+
+
+def detect_wsl(proc_version_path="/proc/version"):
+    """Return True when running inside Windows Subsystem for Linux (WSL2)."""
+    if os.environ.get("WSL_INTEROP") or os.environ.get("WSL_DISTRO_NAME"):
+        return True
+    try:
+        txt = pathlib.Path(proc_version_path).read_text(encoding="utf-8", errors="replace").lower()
+        return "microsoft" in txt
+    except OSError:
+        return False
+
+
+def detect_platform_mode():
+    """Return 'windows', 'macos', 'wsl2', or 'linux'."""
+    if sys.platform in ("win32", "cygwin", "msys"):
+        return "windows"
+    if sys.platform == "darwin":
+        return "macos"
+    if sys.platform.startswith("linux"):
+        return "wsl2" if detect_wsl() else "linux"
+    return "linux"
+
+
+def parse_netsh_wlan_output(text):
+    """Parse Windows 'netsh.exe wlan show interfaces' output (never reads passwords)."""
+    state = ""
+    ssid = ""
+    auth = ""
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        kl = k.strip().lower()
+        val = v.strip()
+        if kl == "state":
+            state = val.lower()
+        elif kl == "ssid":
+            ssid = val
+        elif kl == "authentication":
+            auth = val
+    if not ssid or (state and state not in ("connected", "verbunden")):
+        return {"connected_wifi": False, "ssid": "", "security": ""}
+    al = auth.lower()
+    if "wpa3" in al:
+        sec = "WPA3-SAE / WPA2-PSK"
+    elif "wpa2" in al:
+        sec = "WPA2-PSK"
+    elif "wpa" in al:
+        sec = "WPA-PSK"
+    elif "open" in al or "offen" in al or "none" in al:
+        sec = "None (Open)"
+    else:
+        sec = auth or "WPA2-PSK"
+    return {"connected_wifi": True, "ssid": ssid, "security": sec}
+
+
+def parse_nmcli_wifi_output(text):
+    """Parse Linux 'nmcli -t -f ACTIVE,SSID,SECURITY dev wifi' output (never reads passwords)."""
+    for raw in (text or "").splitlines():
+        parts = raw.split(":")
+        if len(parts) >= 3 and parts[0].strip().lower() in ("yes", "ja", "oui", "sí", "si"):
+            ssid = ":".join(parts[1:-1]).strip()
+            sec_raw = parts[-1].strip()
+            sl = sec_raw.lower()
+            if not sec_raw or sl in ("--", "none"):
+                sec = "None (Open)"
+            elif "wpa3" in sl:
+                sec = "WPA3-SAE / WPA2-PSK"
+            elif "wpa2" in sl:
+                sec = "WPA2-PSK"
+            else:
+                sec = sec_raw
+            if ssid:
+                return {"connected_wifi": True, "ssid": ssid, "security": sec}
+    return {"connected_wifi": False, "ssid": "", "security": ""}
+
+
+def detect_active_wifi_info(platform_mode=None):
+    """Detect active Wi-Fi SSID and security type for the Portal Proxy Setup Card (never reads passwords)."""
+    pmode = platform_mode or detect_platform_mode()
+    if pmode == "wsl2":
+        netsh = shutil.which("netsh.exe") or (
+            "/mnt/c/Windows/System32/netsh.exe" if os.path.exists("/mnt/c/Windows/System32/netsh.exe") else None
+        )
+        if netsh:
+            try:
+                res = subprocess.run([netsh, "wlan", "show", "interfaces"], capture_output=True, text=True, errors="replace", timeout=4)
+                if res.returncode == 0:
+                    return parse_netsh_wlan_output(res.stdout)
+            except Exception:
+                pass
+    elif pmode == "linux":
+        nmcli = shutil.which("nmcli")
+        if nmcli:
+            try:
+                res = subprocess.run([nmcli, "-t", "-f", "ACTIVE,SSID,SECURITY", "dev", "wifi"], capture_output=True, text=True, errors="replace", timeout=4)
+                if res.returncode == 0:
+                    info = parse_nmcli_wifi_output(res.stdout)
+                    if info["connected_wifi"]:
+                        return info
+            except Exception:
+                pass
+        iwgetid = shutil.which("iwgetid") or ("/sbin/iwgetid" if os.path.exists("/sbin/iwgetid") else None)
+        if iwgetid:
+            try:
+                res = subprocess.run([iwgetid, "-r"], capture_output=True, text=True, errors="replace", timeout=3)
+                ssid = (res.stdout or "").strip()
+                if res.returncode == 0 and ssid:
+                    return {"connected_wifi": True, "ssid": ssid, "security": "WPA2-PSK"}
+            except Exception:
+                pass
+    return {"connected_wifi": False, "ssid": "", "security": ""}
+
+
+def detect_wsl_nat_mode(ips_text=None, wslconfig_paths=None):
+    """Return True if WSL2 appears to be in NAT mode (172.16-31.x.x only, without networkingMode=mirrored)."""
+    if wslconfig_paths is None:
+        wslconfig_paths = list(pathlib.Path("/mnt/c/Users").glob("*/.wslconfig")) if pathlib.Path("/mnt/c/Users").is_dir() else []
+    for p in wslconfig_paths:
+        try:
+            txt = pathlib.Path(p).read_text(encoding="utf-8", errors="replace")
+            if re.search(r"(?i)networkingMode\s*=\s*mirrored", txt):
+                return False
+        except OSError:
+            continue
+    if ips_text is None:
+        try:
+            res = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=3)
+            ips_text = res.stdout or ""
+        except Exception:
+            return False
+    ipv4s = [tok for tok in ips_text.split() if re.match(r"^\d+\.\d+\.\d+\.\d+$", tok) and not tok.startswith("127.")]
+    if not ipv4s:
+        return False
+    # Typical WSL2 Hyper-V NAT gives only 172.16.0.0/12 (e.g. 172.24.x.x) with no LAN 192.168.x.x / 10.x.x.x address
+    has_lan = any(ip.startswith(("192.168.", "10.")) for ip in ipv4s)
+    has_172_nat = any(
+        ip.startswith("172.") and 16 <= int(ip.split(".")[1]) <= 31
+        for ip in ipv4s
+    )
+    return has_172_nat and not has_lan
+
+
+def is_windows_exe(bin_path):
+    return str(bin_path or "").lower().endswith(".exe")
+
+
+def to_windows_path(path_obj):
+    """Convert a WSL or MSYS2/Cygwin POSIX path to a Windows path for adb.exe / fastboot.exe."""
+    p_str = str(path_obj)
+    if re.match(r"^[A-Za-z]:[\\/]", p_str):
+        return p_str
+    for conv_name in ("wslpath", "cygpath"):
+        conv_bin = shutil.which(conv_name)
+        if conv_bin:
+            try:
+                res = subprocess.run([conv_bin, "-w", p_str], capture_output=True, text=True, timeout=5)
+                if res.returncode == 0 and res.stdout.strip():
+                    return res.stdout.strip()
+            except Exception:
+                pass
+    m = re.match(r"^/(?:mnt|cygdrive)/([a-zA-Z])(?:/(.*))?$", p_str)
+    if m:
+        drive = m.group(1).upper()
+        rest = (m.group(2) or "").replace("/", "\\")
+        return f"{drive}:\\{rest}"
+    return p_str
+
+
+def extract_platform_tools_zip(zip_path, dest_dir):
+    """Safely extract Google Android Platform-Tools zip into dest_dir (blocks zip-slip and symlinks)."""
+    zip_path = pathlib.Path(zip_path)
+    dest_dir = pathlib.Path(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_resolved = dest_dir.resolve()
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        entries = zf.infolist()
+        for info in entries:
+            rel = info.filename
+            if rel.startswith("platform-tools/"):
+                rel = rel[len("platform-tools/"):]
+            if not rel:
+                continue
+            target = (dest_dir / rel).resolve()
+            if dest_resolved not in target.parents and target != dest_resolved:
+                raise RuntimeError(f"Unsafe path in {zip_path.name}: {info.filename}")
+            mode = (info.external_attr >> 16) & 0o177777
+            if stat.S_ISLNK(mode):
+                raise RuntimeError(f"Unsafe symlink in {zip_path.name}: {info.filename}")
+        for info in entries:
+            rel = info.filename
+            if rel.startswith("platform-tools/"):
+                rel = rel[len("platform-tools/"):]
+            if not rel:
+                continue
+            target = (dest_dir / rel).resolve()
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src, target.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+            if target.name.lower() in ("adb", "fastboot", "adb.exe", "fastboot.exe"):
+                try:
+                    target.chmod(0o755)
+                except OSError:
+                    pass
+
+
+def resolve_adb_bin(prefer_windows=False, platform_mode=None):
+    pmode = platform_mode or detect_platform_mode()
+    if pmode == "windows":
+        local_exe = PLATFORM_TOOLS_DIR / "adb.exe"
+        if local_exe.is_file():
+            return str(local_exe)
+        return shutil.which("adb.exe") or shutil.which("adb")
+    if pmode == "macos":
+        local_bin = PLATFORM_TOOLS_DIR / "adb"
+        if local_bin.is_file():
+            return str(local_bin)
+        return shutil.which("adb")
+    if pmode == "wsl2" and prefer_windows:
+        for cand in (
+            WIN_PLATFORM_TOOLS_DIR / "adb.exe",
+            pathlib.Path("/mnt/c/platform-tools/adb.exe"),
+        ):
+            if cand.is_file():
+                return str(cand)
+        win_path = shutil.which("adb.exe")
+        if win_path:
+            return win_path
+    return shutil.which("adb")
+
+
+def resolve_fastboot_bin(prefer_windows=False, platform_mode=None):
+    pmode = platform_mode or detect_platform_mode()
+    if pmode == "windows":
+        local_exe = PLATFORM_TOOLS_DIR / "fastboot.exe"
+        if local_exe.is_file():
+            return str(local_exe)
+        return shutil.which("fastboot.exe") or shutil.which("fastboot")
+    if pmode == "macos":
+        local_bin = PLATFORM_TOOLS_DIR / "fastboot"
+        if local_bin.is_file():
+            return str(local_bin)
+        return shutil.which("fastboot")
+    if pmode == "wsl2" and prefer_windows:
+        for cand in (
+            WIN_PLATFORM_TOOLS_DIR / "fastboot.exe",
+            pathlib.Path("/mnt/c/platform-tools/fastboot.exe"),
+        ):
+            if cand.is_file():
+                return str(cand)
+        win_path = shutil.which("fastboot.exe")
+        if win_path:
+            return win_path
+    return shutil.which("fastboot")
+
+
+def adb_env_for_cmd(cmd, platform_mode=None):
+    """In WSL2 mirrored mode, isolate Linux adb on port 5038 so it never collides with Windows adb.exe on 5037."""
+    pmode = platform_mode or detect_platform_mode()
+    if pmode != "wsl2" or not cmd:
+        return {}
+    head = pathlib.Path(str(cmd[0])).name.lower()
+    if head == "adb":
+        return {"ANDROID_ADB_SERVER_PORT": WSL_ADB_PORT}
+    return {}
 
 
 def save_apk_meta_entry(app_id, size_mb, tag=None, mark_cached=False):
@@ -714,9 +1032,11 @@ def find_cached_files():
 
 
 def check_preflight():
+    pmode = detect_platform_mode()
+    is_linux_env = pmode in ("linux", "wsl2")
     files = find_cached_files()
-    qserve_bin = resolve_qhen_bin("qhen_serve")
-    ota_bin = resolve_qhen_bin("qhen_ota_build")
+    qserve_bin = resolve_qhen_bin("qhen_serve") if is_linux_env else None
+    ota_bin = resolve_qhen_bin("qhen_ota_build") if is_linux_env else None
     exploit_dir = QHEN_DIR / "psportal-6.0.0-root"
 
     offline_patched = False
@@ -729,21 +1049,33 @@ def check_preflight():
         except OSError:
             pass
 
-    iw_bin = shutil.which("iw") or ("/usr/sbin/iw" if os.path.exists("/usr/sbin/iw") else None)
-    ap_capable = None
-    if iw_bin:
-        try:
-            out = subprocess.check_output([iw_bin, "list"], stderr=subprocess.DEVNULL, text=True, timeout=5)
-            ap_capable = "* AP" in out
-        except Exception:
-            ap_capable = None
+    ap_capable = False if pmode != "linux" else None
+    if pmode == "linux":
+        iw_bin = shutil.which("iw") or ("/usr/sbin/iw" if os.path.exists("/usr/sbin/iw") else None)
+        if iw_bin:
+            try:
+                out = subprocess.check_output([iw_bin, "list"], stderr=subprocess.DEVNULL, text=True, timeout=5)
+                ap_capable = "* AP" in out
+            except Exception:
+                ap_capable = None
 
     disk_gb = round(shutil.disk_usage(WORK_DIR if WORK_DIR.exists() else HOME).free / (1024 ** 3), 1)
     zip_ok = DECRYPTED_ZIP.is_file() and zipfile.is_zipfile(DECRYPTED_ZIP)
-    mitmproxy_ok = check_mitmproxy_emudhra()
-    e2fsprogs_ok = has_host_bin("resize2fs") and has_host_bin("e2fsck") and has_host_bin("debugfs")
+    mitmproxy_ok = check_mitmproxy_emudhra() if is_linux_env else False
+    e2fsprogs_ok = (has_host_bin("resize2fs") and has_host_bin("e2fsck") and has_host_bin("debugfs")) if is_linux_env else False
+    adb_bin = resolve_adb_bin(prefer_windows=False, platform_mode=pmode)
+    fb_bin = resolve_fastboot_bin(prefer_windows=(pmode == "wsl2"), platform_mode=pmode)
+    win_adb_bin = resolve_adb_bin(prefer_windows=True, platform_mode="wsl2") if pmode == "wsl2" else None
+    win_fb_bin = resolve_fastboot_bin(prefer_windows=True, platform_mode="wsl2") if pmode == "wsl2" else None
+    win_adb_ok = bool(win_adb_bin and is_windows_exe(win_adb_bin))
+    win_fb_ok = bool(win_fb_bin and is_windows_exe(win_fb_bin))
 
     return {
+        "platform_mode": pmode,
+        "native_supported_modes": list(NATIVE_WIN_MAC_MODES),
+        "wsl_firewall_cmd": WSL_FIREWALL_CMD if pmode == "wsl2" else "",
+        "wsl_mirrored_cmd": WSL_MIRRORED_CMD if pmode == "wsl2" else "",
+        "wsl_nat_mode": detect_wsl_nat_mode() if pmode == "wsl2" else False,
         "work_dir": str(WORK_DIR),
         "apk_dir": str(APK_DIR),
         "qhen_dir": QHEN_DIR.is_dir(),
@@ -753,11 +1085,13 @@ def check_preflight():
         "offline_airgapped": offline_airgapped,
         "ota_build": bool(ota_bin),
         "exploit_repo": exploit_dir.is_dir(),
-        "adb_installed": bool(shutil.which("adb")),
-        "fastboot_installed": bool(shutil.which("fastboot")),
+        "adb_installed": bool(adb_bin),
+        "fastboot_installed": bool(fb_bin),
+        "win_adb_installed": win_adb_ok,
+        "win_fastboot_installed": win_fb_ok,
         "mitmproxy_ok": mitmproxy_ok,
         "e2fsprogs_ok": e2fsprogs_ok,
-        "docker_installed": bool(shutil.which("docker")),
+        "docker_installed": bool(shutil.which("docker")) if is_linux_env else False,
         "ap_capable": ap_capable,
         "disk_free_gb": disk_gb,
         "min_disk_gb": MIN_DISK_GB,
@@ -765,7 +1099,7 @@ def check_preflight():
         "gsi_cached": files["gsi"].name if files["gsi"] else None,
         "decrypted_zip": zip_ok,
         "decrypted_zip_mb": round(DECRYPTED_ZIP.stat().st_size / (1024 * 1024), 1) if zip_ok else None,
-        "live_usb": detect_live_usb(WORK_DIR),
+        "live_usb": detect_live_usb(WORK_DIR) if pmode == "linux" else False,
         "apks": files["apks"],
         "apk_sizes": files["apk_sizes"],
         "catalog": files["catalog"],
@@ -1059,6 +1393,63 @@ def pick_best_apk_asset(assets, prefer=None, avoid=None):
     return max(apks, key=score)
 
 
+def _needs_curl_https(url):
+    return str(url).lower().startswith("https://") and not hasattr(urllib.request, "HTTPSHandler")
+
+
+def _resolve_curl_bin():
+    for cand in ("curl.exe", "curl"):
+        found = shutil.which(cand)
+        if found:
+            return found
+    for win_curl in (
+        "/c/Windows/System32/curl.exe",
+        "/cygdrive/c/Windows/System32/curl.exe",
+        r"C:\Windows\System32\curl.exe",
+    ):
+        if os.path.exists(win_curl):
+            return win_curl
+    return None
+
+
+def http_get_json(url, headers=None, timeout=20):
+    hdrs = {"User-Agent": "PortALL/1.3"}
+    if headers:
+        hdrs.update(headers)
+    if _needs_curl_https(url):
+        curl_bin = _resolve_curl_bin()
+        if not curl_bin:
+            raise RuntimeError("This Python build lacks HTTPS/SSL support and curl was not found.")
+        cmd = [curl_bin, "-fsSL", "--max-time", str(timeout)]
+        for k, v in hdrs.items():
+            cmd.extend(["-H", f"{k}: {v}"])
+        cmd.append(url)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 5)
+        if res.returncode != 0:
+            raise RuntimeError(res.stderr.strip() or f"curl failed (exit {res.returncode})")
+        return json.loads(res.stdout)
+    req = urllib.request.Request(url, headers=hdrs)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def http_head_content_length(url, timeout=15):
+    if _needs_curl_https(url):
+        curl_bin = _resolve_curl_bin()
+        if not curl_bin:
+            return 0
+        cmd = [curl_bin, "-fsSIL", "--max-time", str(timeout), "-A", "PortALL/1.3", url]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 5)
+        if res.returncode == 0:
+            matches = re.findall(r"(?i)^content-length:\s*(\d+)", res.stdout or "", re.M)
+            if matches:
+                return int(matches[-1])
+        return 0
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "PortALL/1.3"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return int(resp.headers.get("Content-Length", "0") or "0")
+
+
 def fetch_github_apk_info(app):
     repo = app["repo"]
     for endpoint in (
@@ -1066,9 +1457,7 @@ def fetch_github_apk_info(app):
         f"https://api.github.com/repos/{repo}/releases?per_page=8",
     ):
         try:
-            req = urllib.request.Request(endpoint, headers={"User-Agent": "PortALL/1.2"})
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                payload = json.load(resp)
+            payload = http_get_json(endpoint, timeout=20)
         except Exception:
             continue
         releases = payload if isinstance(payload, list) else [payload]
@@ -1131,7 +1520,9 @@ class WizardEngine:
             self.portal_ip = ""
             self.proxy_addr = ""
             self.use_proxy = False
+            self.wifi_info = {"connected_wifi": False, "ssid": "", "security": ""}
             self.adb_serial = ""
+            self.usb_adb_mode = False
             self.portal_free_mb = None
             self.live_progress = ""
             self.model = ""
@@ -1147,10 +1538,29 @@ class WizardEngine:
             self.last_log_file = ""
             self.logs = []
 
-    def adb_cmd(self, *args):
-        if self.adb_serial:
-            return ["adb", "-s", self.adb_serial, *args]
-        return ["adb", *args]
+    def adb_cmd(self, *args, usb=None, include_serial=True):
+        pmode = detect_platform_mode()
+        use_usb = self.usb_adb_mode if usb is None else bool(usb)
+        prefer_win = use_usb and (pmode == "wsl2")
+        resolved = resolve_adb_bin(prefer_windows=prefer_win, platform_mode=pmode)
+        if pmode == "linux" or (pmode == "wsl2" and not prefer_win):
+            adb_bin = "adb"
+        else:
+            adb_bin = resolved or "adb"
+        win_bridge = (pmode == "wsl2" or sys.platform in ("cygwin", "msys")) and is_windows_exe(adb_bin)
+        conv_args = [to_windows_path(a) if (win_bridge and isinstance(a, pathlib.Path)) else a for a in args]
+        if include_serial and self.adb_serial:
+            return [adb_bin, "-s", self.adb_serial, *conv_args]
+        return [adb_bin, *conv_args]
+
+    def fastboot_cmd(self, *args):
+        pmode = detect_platform_mode()
+        prefer_win = (pmode == "wsl2")
+        resolved = resolve_fastboot_bin(prefer_windows=prefer_win, platform_mode=pmode)
+        fb_bin = "fastboot" if pmode == "linux" else (resolved or "fastboot")
+        win_bridge = (pmode == "wsl2" or sys.platform in ("cygwin", "msys")) and is_windows_exe(fb_bin)
+        conv_args = [to_windows_path(a) if (win_bridge and isinstance(a, pathlib.Path)) else a for a in args]
+        return [fb_bin, *conv_args]
 
     def set_prep(self, busy, msg="", tone="info"):
         with self.lock:
@@ -1214,6 +1624,7 @@ class WizardEngine:
                 "portal_ip": self.portal_ip,
                 "proxy_addr": self.proxy_addr,
                 "use_proxy": self.use_proxy,
+                "wifi_info": dict(self.wifi_info),
                 "portal_free_mb": self.portal_free_mb,
                 "live_progress": self.live_progress,
                 "model": self.model,
@@ -1300,12 +1711,17 @@ class WizardEngine:
         if not already_stopped:
             self.log("Session cancelled cleanly by user.", "warn")
 
-    def run_cmd(self, cmd, cwd=None, stream=True, check=True, quiet=False):
+    def run_cmd(self, cmd, cwd=None, stream=True, check=True, quiet=False, env=None):
         if not quiet:
             self.log(f"$ {' '.join(str(c) for c in cmd)}", "cmd")
+        full_env = os.environ.copy()
+        full_env.update(adb_env_for_cmd(cmd))
+        if env:
+            full_env.update(env)
         proc = subprocess.Popen(
             [str(c) for c in cmd],
             cwd=str(cwd) if cwd else None,
+            env=full_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             bufsize=0,
@@ -1313,8 +1729,23 @@ class WizardEngine:
         out_lines = []
         buf = bytearray()
         assert proc.stdout is not None
-        fd = proc.stdout.fileno()
+        chunk_q = queue.Queue()
         last_pct_milestone = -1
+
+        def _reader():
+            try:
+                while True:
+                    data = proc.stdout.read(4096)
+                    if not data:
+                        break
+                    chunk_q.put(data)
+            except OSError:
+                pass
+            finally:
+                chunk_q.put(None)
+
+        reader_t = threading.Thread(target=_reader, daemon=True)
+        reader_t.start()
 
         def handle_segment(seg_text, is_cr):
             nonlocal last_pct_milestone
@@ -1344,13 +1775,13 @@ class WizardEngine:
                 if self.cancel_event.is_set():
                     proc.terminate()
                     raise UserCancelled()
-                rlist, _, _ = select.select([fd], [], [], 0.25)
-                if not rlist:
-                    if proc.poll() is not None:
+                try:
+                    chunk = chunk_q.get(timeout=0.25)
+                except queue.Empty:
+                    if proc.poll() is not None and not reader_t.is_alive():
                         break
                     continue
-                chunk = os.read(fd, 4096)
-                if not chunk:
+                if chunk is None:
                     break
                 buf.extend(chunk)
                 while True:
@@ -1382,6 +1813,7 @@ class WizardEngine:
                 proc.stdout.close()
             except OSError:
                 pass
+            reader_t.join(timeout=1.0)
 
         if self.cancel_event.is_set():
             raise UserCancelled()
@@ -1483,37 +1915,72 @@ class WizardEngine:
     def _download_file(self, url, dest, label=None, check_prep_cancel=False, min_bytes=10_000):
         dest = pathlib.Path(dest)
         tmp = dest.with_suffix(dest.suffix + ".part")
-        req = urllib.request.Request(url, headers={"User-Agent": "PortALL/1.2"})
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp, tmp.open("wb") as out:
-                total = int(resp.headers.get("Content-Length", "0") or "0")
-                downloaded = 0
+            if _needs_curl_https(url):
+                curl_bin = _resolve_curl_bin()
+                if not curl_bin:
+                    raise RuntimeError("This Python build lacks HTTPS/SSL support and curl was not found.")
+                out_arg = (
+                    to_windows_path(tmp)
+                    if (is_windows_exe(curl_bin) and sys.platform in ("cygwin", "msys"))
+                    else str(tmp)
+                )
+                if label:
+                    self.set_prep(True, f"Downloading {label} via curl...", "info")
+                proc = subprocess.Popen(
+                    [curl_bin, "-fSL", "-A", "PortALL/1.3", "-o", out_arg, url],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
                 last_report = 0.0
-                while True:
+                while proc.poll() is None:
                     if check_prep_cancel and self.prep_cancel_event.is_set():
+                        proc.terminate()
                         raise PrepCancelled()
                     if not check_prep_cancel and self.cancel_event.is_set():
+                        proc.terminate()
                         raise UserCancelled()
-                    chunk = resp.read(1024 * 128)
-                    if not chunk:
-                        break
-                    out.write(chunk)
-                    downloaded += len(chunk)
                     now = time.time()
-                    if label and (now - last_report) >= 0.35:
+                    if label and tmp.is_file() and (now - last_report) >= 0.45:
                         last_report = now
-                        mb = downloaded / (1024 * 1024)
-                        if total > 0:
-                            tot_mb = total / (1024 * 1024)
-                            pct = int((downloaded * 100) / total)
-                            self.set_prep(True, f"Downloading {label}: {mb:.1f} / {tot_mb:.1f} MB ({pct}%)", "info")
-                        else:
-                            self.set_prep(True, f"Downloading {label}: {mb:.1f} MB", "info")
+                        mb = tmp.stat().st_size / (1024 * 1024)
+                        self.set_prep(True, f"Downloading {label}: {mb:.1f} MB", "info")
+                    time.sleep(0.2)
+                err_txt = (proc.stderr.read() or "").strip() if proc.stderr else ""
+                if proc.returncode != 0:
+                    raise RuntimeError(f"curl download failed (exit {proc.returncode}): {err_txt or url}")
+            else:
+                req = urllib.request.Request(url, headers={"User-Agent": "PortALL/1.3"})
+                with urllib.request.urlopen(req, timeout=60) as resp, tmp.open("wb") as out:
+                    total = int(resp.headers.get("Content-Length", "0") or "0")
+                    downloaded = 0
+                    last_report = 0.0
+                    while True:
+                        if check_prep_cancel and self.prep_cancel_event.is_set():
+                            raise PrepCancelled()
+                        if not check_prep_cancel and self.cancel_event.is_set():
+                            raise UserCancelled()
+                        chunk = resp.read(1024 * 128)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                        downloaded += len(chunk)
+                        now = time.time()
+                        if label and (now - last_report) >= 0.35:
+                            last_report = now
+                            mb = downloaded / (1024 * 1024)
+                            if total > 0:
+                                tot_mb = total / (1024 * 1024)
+                                pct = int((downloaded * 100) / total)
+                                self.set_prep(True, f"Downloading {label}: {mb:.1f} / {tot_mb:.1f} MB ({pct}%)", "info")
+                            else:
+                                self.set_prep(True, f"Downloading {label}: {mb:.1f} MB", "info")
         except Exception:
             tmp.unlink(missing_ok=True)
             raise
 
-        if tmp.stat().st_size < min_bytes:
+        if not tmp.is_file() or tmp.stat().st_size < min_bytes:
             tmp.unlink(missing_ok=True)
             raise RuntimeError(f"Downloaded file {dest.name} looks too small or corrupted.")
         tmp.replace(dest)
@@ -1577,11 +2044,9 @@ class WizardEngine:
                     for app in FREE_APP_CATALOG:
                         if app["source"] == "direct":
                             try:
-                                req = urllib.request.Request(app["url"], method="HEAD", headers={"User-Agent": "PortALL/1.2"})
-                                with urllib.request.urlopen(req, timeout=10) as resp:
-                                    cl = int(resp.headers.get("Content-Length", "0") or "0")
-                                    if cl > 0:
-                                        save_apk_meta_entry(app["id"], cl / (1024 * 1024))
+                                cl = http_head_content_length(app["url"], timeout=10)
+                                if cl > 0:
+                                    save_apk_meta_entry(app["id"], cl / (1024 * 1024))
                             except Exception:
                                 pass
                         else:
@@ -1613,12 +2078,10 @@ class WizardEngine:
                     self.set_prep(True, f"Checking live size for {app['name']}...", "info")
                     if app["source"] == "direct":
                         try:
-                            req = urllib.request.Request(app["url"], method="HEAD", headers={"User-Agent": "PortALL/1.2"})
-                            with urllib.request.urlopen(req, timeout=15) as resp:
-                                cl = int(resp.headers.get("Content-Length", "0") or "0")
-                                if cl > 0:
-                                    save_apk_meta_entry(app["id"], cl / (1024 * 1024))
-                                    updated += 1
+                            cl = http_head_content_length(app["url"], timeout=15)
+                            if cl > 0:
+                                save_apk_meta_entry(app["id"], cl / (1024 * 1024))
+                                updated += 1
                         except Exception:
                             pass
                     else:
@@ -1635,14 +2098,38 @@ class WizardEngine:
         self.prep_thread = threading.Thread(target=_job, daemon=True)
         self.prep_thread.start()
 
+    def _install_platform_tools(self, target_os, dest_dir, url=None):
+        dl_url = url or PLATFORM_TOOLS_URLS.get(target_os)
+        if not dl_url:
+            raise RuntimeError(f"No Platform-Tools URL configured for {target_os}.")
+        zip_dest = WORK_DIR / f"platform-tools-{target_os}.zip"
+        try:
+            self._download_file(
+                dl_url,
+                zip_dest,
+                label=f"Google Android Platform-Tools ({target_os})",
+                check_prep_cancel=True,
+                min_bytes=100_000 if url is None else 100,
+            )
+            self.set_prep(True, f"Extracting Platform-Tools ({target_os})...", "info")
+            extract_platform_tools_zip(zip_dest, dest_dir)
+        finally:
+            zip_dest.unlink(missing_ok=True)
+
     def start_first_time_setup_async(self):
+        pmode = detect_platform_mode()
         with self.lock:
             if self.prep_busy:
                 raise RuntimeError("A setup/download task is already running. Click Cancel first.")
             self.prep_cancel_event.clear()
             self.prep_busy = True
             self.prep_tone = "info"
-            self.prep_msg = "Starting first-time Linux setup..."
+            if pmode in ("windows", "macos"):
+                self.prep_msg = f"Starting first-time {pmode.capitalize()} Platform-Tools setup..."
+            elif pmode == "wsl2":
+                self.prep_msg = "Starting first-time WSL2 setup (Linux + Windows USB Platform-Tools)..."
+            else:
+                self.prep_msg = "Starting first-time Linux setup..."
 
         def _job():
             try:
@@ -1650,20 +2137,36 @@ class WizardEngine:
                 CACHE_DIR.mkdir(parents=True, exist_ok=True)
                 APK_DIR.mkdir(parents=True, exist_ok=True)
 
+                if pmode in ("windows", "macos"):
+                    if not (resolve_adb_bin(platform_mode=pmode) and resolve_fastboot_bin(platform_mode=pmode)):
+                        self._install_platform_tools(pmode, PLATFORM_TOOLS_DIR)
+                    if not (resolve_adb_bin(platform_mode=pmode) and resolve_fastboot_bin(platform_mode=pmode)):
+                        raise RuntimeError("Platform-Tools extracted, but adb or fastboot was not found.")
+                    self.set_prep(
+                        False,
+                        f"First-time {pmode.capitalize()} setup complete! Native USB tools (Install Apps, Play Protect, Extra Storage) are ready.",
+                        "ok",
+                    )
+                    return
+
                 needed = []
-                for bin_name, pkg in [
+                pkg_specs = [
                     ("git", "git"),
                     ("curl", "curl"),
                     ("adb", "adb"),
                     ("fastboot", "fastboot"),
-                    ("iw", "iw"),
-                    ("dnsmasq", "dnsmasq-base"),
-                    ("nmcli", "network-manager"),
-                    ("iptables", "iptables"),
                     ("resize2fs", "e2fsprogs"),
                     ("losetup", "util-linux"),
                     ("cc", "build-essential"),
-                ]:
+                ]
+                if pmode == "linux":
+                    pkg_specs.extend([
+                        ("iw", "iw"),
+                        ("dnsmasq", "dnsmasq-base"),
+                        ("nmcli", "network-manager"),
+                        ("iptables", "iptables"),
+                    ])
+                for bin_name, pkg in pkg_specs:
                     if not has_host_bin(bin_name) and pkg not in needed:
                         needed.append(pkg)
                 if importlib.util.find_spec("ensurepip") is None and "python3-venv" not in needed:
@@ -1742,7 +2245,16 @@ class WizardEngine:
                 apply_offline_patch_to_qhen(QHEN_DIR)
                 self._build_offline_qhen_serve(force=False)
 
-                self.set_prep(False, "First-time Linux setup complete! Next, click '2. Prepare Offline Cache' for offline Android 15 files.", "ok")
+                if pmode == "wsl2":
+                    win_adb = resolve_adb_bin(prefer_windows=True, platform_mode="wsl2")
+                    win_fb = resolve_fastboot_bin(prefer_windows=True, platform_mode="wsl2")
+                    if not (win_adb and is_windows_exe(win_adb) and win_fb and is_windows_exe(win_fb)):
+                        self._install_platform_tools("windows", WIN_PLATFORM_TOOLS_DIR)
+
+                if pmode == "wsl2":
+                    self.set_prep(False, "First-time WSL2 setup complete! Next, click '2. Prepare Offline Cache' for offline Android 15 files.", "ok")
+                else:
+                    self.set_prep(False, "First-time Linux setup complete! Next, click '2. Prepare Offline Cache' for offline Android 15 files.", "ok")
             except PrepCancelled:
                 self.set_prep(False, "Setup cancelled cleanly.", "warn")
             except Exception as exc:
@@ -1911,12 +2423,7 @@ class WizardEngine:
         WORK_DIR.mkdir(parents=True, exist_ok=True)
         api_url = release_api_url or QREMOTELAN_RELEASE_API
         self.set_prep(True, "Checking latest hydraxis0/qRemoteLan release...", "info")
-        req = urllib.request.Request(
-            api_url,
-            headers={"User-Agent": "PortALL/1.2", "Accept": "application/vnd.github+json"},
-        )
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            rel = json.loads(resp.read().decode("utf-8"))
+        rel = http_get_json(api_url, headers={"Accept": "application/vnd.github+json"}, timeout=20)
         tag = (rel.get("tag_name") or "").strip()
         assets = rel.get("assets") or []
         zip_asset = next(
@@ -1934,6 +2441,7 @@ class WizardEngine:
         sha_name = pathlib.Path(sha_asset["name"]).name
         zip_tmp = WORK_DIR / zip_name
         sha_tmp = WORK_DIR / sha_name
+        prev_tag = QREMOTELAN_META.read_text(encoding="utf-8").strip() if QREMOTELAN_META.is_file() else ""
         try:
             self._download_file(
                 zip_asset["browser_download_url"],
@@ -1985,29 +2493,32 @@ class WizardEngine:
         venv_note = ""
         req_file = QREMOTELAN_DIR / "requirements.txt"
         venv_py = QREMOTELAN_DIR / ".venv/bin/python"
-        if not skip_venv and req_file.is_file() and not venv_py.is_file():
+        tag_changed = bool(tag and prev_tag and tag != prev_tag)
+        if not skip_venv and req_file.is_file() and (not venv_py.is_file() or tag_changed):
             try:
-                if importlib.util.find_spec("ensurepip") is None and not self.no_sudo and shutil.which("apt-get"):
-                    self._run_prep_cmd(["sudo", "-n", "apt-get", "update"], label="Updating apt package list (for python3-venv)")
+                if not venv_py.is_file():
+                    if importlib.util.find_spec("ensurepip") is None and not self.no_sudo and shutil.which("apt-get"):
+                        self._run_prep_cmd(["sudo", "-n", "apt-get", "update"], label="Updating apt package list (for python3-venv)")
+                        self._run_prep_cmd(
+                            ["sudo", "-n", "apt-get", "install", "-y", "python3-venv"],
+                            label="Installing python3-venv for qRemoteLan",
+                        )
                     self._run_prep_cmd(
-                        ["sudo", "-n", "apt-get", "install", "-y", "python3-venv"],
-                        label="Installing python3-venv for qRemoteLan",
+                        [sys.executable, "-m", "venv", str(QREMOTELAN_DIR / ".venv")],
+                        cwd=QREMOTELAN_DIR,
+                        label="Creating qRemoteLan Python environment (.venv)",
                     )
-                self._run_prep_cmd(
-                    [sys.executable, "-m", "venv", str(QREMOTELAN_DIR / ".venv")],
-                    cwd=QREMOTELAN_DIR,
-                    label="Creating qRemoteLan Python environment (.venv)",
-                )
                 pip_bin = QREMOTELAN_DIR / ".venv/bin/pip"
                 self._run_prep_cmd(
                     [str(pip_bin), "install", "-r", str(req_file)],
                     cwd=QREMOTELAN_DIR,
-                    label="Installing qRemoteLan Python packages (frida, cryptography)",
+                    label="Syncing qRemoteLan Python packages (frida, cryptography)" if tag_changed else "Installing qRemoteLan Python packages (frida, cryptography)",
                 )
             except PrepCancelled:
                 raise
             except Exception as venv_exc:
-                shutil.rmtree(QREMOTELAN_DIR / ".venv", ignore_errors=True)
+                if not venv_py.is_file():
+                    shutil.rmtree(QREMOTELAN_DIR / ".venv", ignore_errors=True)
                 venv_note = f" (Note: .venv setup skipped: {venv_exc}; run First-Time Linux Setup to install python3-venv before 'connect'.)"
         return tag or zip_name, venv_note
 
@@ -2065,16 +2576,17 @@ class WizardEngine:
             cmd = [sys.executable, str(script), subcmd]
             if subcmd in ("prepare-portal", "clean", "unblock-net") and portal_ip:
                 cmd.extend(["--portal-ip", portal_ip])
-            elif subcmd == "connect":
+            elif subcmd in ("connect", "status"):
                 if portal_ip:
                     cmd.extend(["--portal-ip", portal_ip])
                 if ps5_ip:
                     cmd.extend(["--ps5-ip", ps5_ip])
-                if skip_inject:
+                if subcmd == "connect" and skip_inject:
                     cmd.append("--skip-inject")
 
             self.log(f"Running qRemoteLan ({subcmd})...", "info")
-            rc, _ = self.run_cmd(cmd, cwd=QREMOTELAN_DIR, stream=True, check=False)
+            q_env = {"ANDROID_ADB_SERVER_PORT": WSL_ADB_PORT} if detect_platform_mode() == "wsl2" else None
+            rc, _ = self.run_cmd(cmd, cwd=QREMOTELAN_DIR, stream=True, check=False, env=q_env)
             if rc != 0:
                 self.log(f"qRemoteLan {subcmd} exited with code {rc}.", "error")
                 return rc
@@ -2186,9 +2698,65 @@ class WizardEngine:
             self.log(f"Portal internal /data free space: ~{free_mb} MB", level)
         return free_mb
 
+    def _adb_push_chunked(self, local_path, remote_path, chunk_size=ADB_PUSH_CHUNK_BYTES):
+        local_path = pathlib.Path(local_path)
+        total = local_path.stat().st_size
+        part_remote = f"{remote_path}.part"
+        self.run_cmd(self.adb_cmd("shell", "rm", "-f", remote_path, part_remote), stream=False, check=False)
+        with tempfile.NamedTemporaryFile(dir=str(WORK_DIR), prefix="portall_chunk_", delete=False) as tf:
+            tmp_path = pathlib.Path(tf.name)
+        try:
+            sent = 0
+            part_idx = 0
+            with local_path.open("rb") as src:
+                while sent < total:
+                    if self.cancel_event.is_set():
+                        raise UserCancelled()
+                    data = src.read(chunk_size)
+                    if not data:
+                        break
+                    part_idx += 1
+                    tmp_path.write_bytes(data)
+                    self.run_cmd(self.adb_cmd("push", tmp_path, part_remote), stream=False)
+                    self.run_cmd(self.adb_cmd("shell", f"cat {part_remote} >> {remote_path} && rm -f {part_remote}"), stream=False)
+                    sent += len(data)
+                    pct = int((sent * 100) / max(1, total))
+                    self.log(f"Chunked push {local_path.name}: part {part_idx} ({pct}%)", "info")
+        finally:
+            tmp_path.unlink(missing_ok=True)
+            self.run_cmd(self.adb_cmd("shell", "rm", "-f", part_remote), stream=False, check=False)
+
+    def _adb_push_verified(self, local_path, remote_path, chunk_threshold=ADB_PUSH_CHUNK_THRESHOLD):
+        """Push a file via ADB and verify exact remote byte size (chunks large files to avoid Portal USB-C truncation)."""
+        local_path = pathlib.Path(local_path)
+        expected = local_path.stat().st_size
+        if expected > chunk_threshold:
+            self.log(
+                f"{local_path.name} is {expected / (1024 * 1024):.1f} MB (>45 MB); pushing in 40 MiB chunks to avoid Portal USB truncation...",
+                "info",
+            )
+            self._adb_push_chunked(local_path, remote_path)
+        else:
+            self.run_cmd(self.adb_cmd("push", local_path, remote_path))
+
+        rc, out = self.run_cmd(self.adb_cmd("shell", "stat", "-c%s", remote_path), stream=False, check=False, quiet=True)
+        remote_sz = out.strip().splitlines()[-1].strip() if (rc == 0 and out.strip()) else ""
+        if remote_sz.isdigit() and int(remote_sz) != expected:
+            self.log(
+                f"Detected truncated adb push for {local_path.name} ({remote_sz} vs {expected} bytes) — retrying in safe chunks...",
+                "warn",
+            )
+            self._adb_push_chunked(local_path, remote_path, chunk_size=min(ADB_PUSH_CHUNK_BYTES, max(1024 * 1024, expected // 2)))
+            rc2, out2 = self.run_cmd(self.adb_cmd("shell", "stat", "-c%s", remote_path), stream=False, check=False, quiet=True)
+            remote_sz2 = out2.strip().splitlines()[-1].strip() if (rc2 == 0 and out2.strip()) else ""
+            if remote_sz2.isdigit() and int(remote_sz2) != expected:
+                raise RuntimeError(
+                    f"ADB push verification failed for {local_path.name}: Portal received {remote_sz2} bytes instead of {expected} bytes."
+                )
+
     def stage_exploit(self):
         self.set_milestone("stage", "active")
-        self.run_cmd(["adb", "start-server"], stream=False)
+        self.run_cmd(self.adb_cmd("start-server", usb=False, include_serial=False), stream=False)
         pub_key = HOME / ".android/adbkey.pub"
         for _ in range(10):
             if pub_key.is_file():
@@ -2221,7 +2789,8 @@ class WizardEngine:
             "    r.write_text(r.read_text().replace('\"#!/system/bin/sh\",', f'\"#!/system/bin/sh\", \"{cmd}\",', 1))\n"
             "    print('Staged exploit (legacy fallback) in', d)\n"
         )
-        self.run_cmd([sys.executable, "-c", stage_py], cwd=QHEN_DIR)
+        self.log("Staging browser exploit (psportal-6.0.0-root)...", "info")
+        self.run_cmd([sys.executable, "-c", stage_py], cwd=QHEN_DIR, quiet=True)
 
         # Inject passive SHELL_OK visual lock into staged Portal index.html
         idx_file = QHEN_DIR / "psportal-6.0.0-root/build/www_fw73/index.html"
@@ -2266,12 +2835,14 @@ class WizardEngine:
             self.set_banner(
                 "info",
                 "Action on PlayStation Portal (~1–2 min, 100% Offline)",
-                f"1) Connect to Wi-Fi '{AP_SSID}'.  2) Exit Settings, tap the PS icon in the center, and pick Sign In Manually (or Legal Notices -> Other Documents).  3) Tap 'Jailbreak' ONCE and watch live logs below.",
+                f"1) Connect to Wi-Fi '{AP_SSID}'.  2) Exit Settings, tap the PS icon -> Sign In Manually (or Legal Notices -> Other Documents).  3) Tap 'Jailbreak' ONCE.  What you should see: Portal joins '{AP_SSID}' with no internet (normal), then loads the Jailbreak page.",
             )
         with self.lock:
             self.status = "waiting_portal"
 
+        qserve_env = os.environ.copy()
         if use_proxy:
+            qserve_env["QHEN_OFFLINE"] = "1"
             cmd = [
                 "stdbuf", "-oL", "-eL",
                 str(qserve_bin),
@@ -2279,7 +2850,7 @@ class WizardEngine:
                 "--web-dir", "psportal-6.0.0-root/build/www_fw73",
             ]
             self._qserve_used_sudo = False
-            self.log(f"Starting Q-HEN LAN HTTP Proxy ({qserve_bin.relative_to(QHEN_DIR)} --proxy)...", "info")
+            self.log(f"Starting air-gapped Q-HEN LAN HTTP Proxy ({qserve_bin.relative_to(QHEN_DIR)} --proxy; QHEN_OFFLINE=1)...", "info")
         else:
             cmd = [
                 "sudo", "-n", "env", "QHEN_OFFLINE=1",
@@ -2296,6 +2867,7 @@ class WizardEngine:
         self.qserve_proc = subprocess.Popen(
             cmd,
             cwd=str(QHEN_DIR),
+            env=qserve_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             bufsize=0,
@@ -2341,15 +2913,16 @@ class WizardEngine:
                     m_proxy = re.search(r"Configure HTTP proxy on Portal:\s*(\S+)", line)
                     if m_proxy:
                         addr = m_proxy.group(1)
+                        wifi = detect_active_wifi_info()
                         with self.lock:
                             self.proxy_addr = addr
-                        host_ip = addr.split(":", 1)[0]
+                            self.wifi_info = wifi
                         self.set_milestone("ap", "done")
                         self.set_milestone("portal", "active")
                         self.set_banner(
                             "info",
-                            f"Action on Portal — Set HTTP Proxy to {addr}",
-                            f"1) On Portal: Settings -> Network -> Set Up Internet Connection -> scroll to the bottom -> Set Up Manually (do NOT tap your Wi-Fi name directly — it auto-connects without a proxy).  2) Enter your Wi-Fi SSID/password, leave IP & DNS Automatic, set Proxy Server = Use, Address = {host_ip} (port 8080), then dismiss the keyboard and scroll down to Connect.  3) Exit Settings, tap the PS icon -> Sign In Manually (or Legal Notices -> Other Documents), and tap 'Jailbreak' ONCE.",
+                            f"Action on Portal — Connect Using HTTP Proxy {addr}",
+                            "Enter the exact Wi-Fi & Proxy values shown in the card below under 'Set Up Manually' (at the bottom of your Portal's Wi-Fi list), then open PS icon -> Sign In Manually and tap 'Jailbreak' ONCE.",
                         )
                     m = re.search(r"Portal connected:\s*(\d+\.\d+\.\d+\.\d+)", line)
                     if m:
@@ -2362,7 +2935,7 @@ class WizardEngine:
                         self.set_banner(
                             "info",
                             "Jailbreak Page Loaded (~30–60 sec)",
-                            "Tap the 'Jailbreak' button ONCE on your Portal screen and wait for SHELL_OK in the log below.",
+                            "Tap the 'Jailbreak' button ONCE on your Portal screen. What you should see: status lines run briefly, then the screen switches to 'Connected to PortALL' once SHELL_OK fires.",
                         )
                     if "raw.root.markers:" in line and "s2=1" in line:
                         stage2_missed = True
@@ -2545,15 +3118,16 @@ class WizardEngine:
                     m_proxy = re.search(r"Configure HTTP proxy on Portal:\s*(\S+)", line)
                     if m_proxy:
                         addr = m_proxy.group(1)
+                        wifi = detect_active_wifi_info()
                         with self.lock:
                             self.proxy_addr = addr
-                        host_ip = addr.split(":", 1)[0]
+                            self.wifi_info = wifi
                         self.set_milestone("ap", "done")
                         self.set_milestone("portal", "active")
                         self.set_banner(
                             "warn",
                             f"Action on Portal — Set HTTP Proxy to {addr} (Wait Before Downloading!)",
-                            f"1) On Portal: Settings -> Network -> Set Up Internet Connection -> scroll to the bottom -> Set Up Manually (do NOT tap your Wi-Fi name directly — enter SSID/password, IP/DNS Auto, Proxy = Use, Address = {host_ip}, Port = 8080, dismiss keyboard & scroll down to Connect).  2) Trigger System Software Update.  3) NEVER click Download until PortALL confirms 'Fetching info.json' below.",
+                            "Enter the exact Wi-Fi & Proxy values shown in the card below under 'Set Up Manually', trigger System Software Update, and NEVER tap Download until PortALL confirms 'Fetching info.json' below.",
                         )
                     m = re.search(r"Portal connected:\s*(\d+\.\d+\.\d+\.\d+)", line)
                     if m:
@@ -2572,7 +3146,7 @@ class WizardEngine:
                         self.set_banner(
                             "success",
                             "Safe 6.0.0 Interception Confirmed! You May Download & Install",
-                            "qhen_serve intercepted info.json and capped updates at 6.0.0. Let the Portal download, install, and reboot into 6.0.0, then click 'Stop Proxy / Done' (or 'Stop Hotspot / Done').",
+                            "qhen_serve intercepted info.json and capped updates at 6.0.0. What you should see: Portal offers System Software Version 6.0.0 (never 8.0.0+). Let it install and reboot into 6.0.0, then stop the proxy.",
                         )
                     if "Blocked PUP targeting firmware" in line:
                         blocked_newer_seen = True
@@ -2620,11 +3194,11 @@ class WizardEngine:
         for attempt in range(1, 7):
             if self.cancel_event.is_set():
                 raise UserCancelled()
-            self.run_cmd(["adb", "connect", serial], stream=False, check=False)
-            self.run_cmd(self.adb_cmd("root"), stream=False, check=False)
+            self.run_cmd(self.adb_cmd("connect", serial, usb=False, include_serial=False), stream=False, check=False)
+            self.run_cmd(self.adb_cmd("root", usb=False), stream=False, check=False)
             time.sleep(1.5 if attempt > 1 else 2.0)
-            self.run_cmd(["adb", "connect", serial], stream=False, check=False)
-            rc, uid_out = self.run_cmd(self.adb_cmd("shell", "id"), stream=False, check=False)
+            self.run_cmd(self.adb_cmd("connect", serial, usb=False, include_serial=False), stream=False, check=False)
+            rc, uid_out = self.run_cmd(self.adb_cmd("shell", "id", usb=False), stream=False, check=False)
             last_uid = uid_out.strip()
             if rc == 0 and "uid=0(root)" in uid_out:
                 break
@@ -2697,7 +3271,7 @@ class WizardEngine:
 
         if self.mode == "temp_root":
             remote_apk = "/data/local/tmp/_portall_install.apk"
-            self.run_cmd(self.adb_cmd("push", apk_path, remote_apk))
+            self._adb_push_verified(apk_path, remote_apk)
             self.run_cmd(self.adb_cmd("shell", "chmod", "644", remote_apk), stream=False, check=False)
             try:
                 rc, out = self.run_cmd(
@@ -2735,6 +3309,7 @@ class WizardEngine:
             stem = apk_path.stem.lower()
             for stem_kw, pkg_kw in (
                 ("portal-launcher", "portalhome"),
+                ("psportal-console", "cn.axi.psportal"),
                 ("peasyo", "peasyo"),
                 ("chiaki", "chiaki"),
                 ("ps5upload", "ps5upload"),
@@ -2858,7 +3433,7 @@ class WizardEngine:
         self._set_portal_keep_awake(True)
         succeeded = False
         try:
-            self.run_cmd(self.adb_cmd("push", decrypt_bin, "/data/local/tmp/qhen_pup_decrypt"))
+            self._adb_push_verified(decrypt_bin, "/data/local/tmp/qhen_pup_decrypt")
             self.run_cmd(self.adb_cmd("shell", "chmod", "755", "/data/local/tmp/qhen_pup_decrypt"))
 
             # Upstream method (ee3b3bf+): stream cached .pup via adb reverse + 127.0.0.1 HTTP server
@@ -2890,7 +3465,7 @@ class WizardEngine:
             httpd.shutdown()
             httpd.server_close()
             self.log("adb reverse unavailable — falling back to pushing 8.0.0.pup to Portal...", "warn")
-            self.run_cmd(self.adb_cmd("push", pup_path, "/data/local/tmp/PS_Portal_remote_player_8.0.0.pup"))
+            self._adb_push_verified(pup_path, "/data/local/tmp/PS_Portal_remote_player_8.0.0.pup")
             self.run_cmd(self.adb_cmd(
                 "shell",
                 "/data/local/tmp/qhen_pup_decrypt -i /data/local/tmp/PS_Portal_remote_player_8.0.0.pup -o /data/ota_package/PS_Portal_remote_player_8.0.0.zip",
@@ -2907,7 +3482,8 @@ class WizardEngine:
                 self._set_portal_keep_awake(False)
 
     def _detect_single_usb_adb(self):
-        _, devices = self.run_cmd(["adb", "devices"], stream=False, check=False)
+        self.usb_adb_mode = True
+        _, devices = self.run_cmd(self.adb_cmd("devices", usb=True, include_serial=False), stream=False, check=False)
         online = [ln.split("\t")[0] for ln in devices.splitlines() if "\tdevice" in ln]
         if not online:
             raise RuntimeError(
@@ -2922,10 +3498,11 @@ class WizardEngine:
         return online[0]
 
     def _wait_for_usb_adb_device(self, timeout=120):
+        self.usb_adb_mode = True
         self.log("Waiting for Portal to boot back into Android 15 USB ADB...", "info")
         deadline = time.time() + timeout
         while not self.cancel_event.is_set() and time.time() < deadline:
-            _, out = self.run_cmd(["adb", "devices"], stream=False, check=False, quiet=True)
+            _, out = self.run_cmd(self.adb_cmd("devices", usb=True, include_serial=False), stream=False, check=False, quiet=True)
             online = [ln.split("\t")[0] for ln in out.splitlines() if "\tdevice" in ln]
             if len(online) == 1:
                 with self.lock:
@@ -2941,23 +3518,25 @@ class WizardEngine:
         raise RuntimeError("Timed out waiting for Portal to return over USB ADB. Check USB Debugging, the Quick Settings 'USB Hub' tile (USB-C), and your cable.")
 
     def _ensure_usb_root_adb(self):
-        self.run_cmd(self.adb_cmd("root"), stream=False, check=False)
+        self.usb_adb_mode = True
+        self.run_cmd(self.adb_cmd("root", usb=True), stream=False, check=False)
         for attempt in range(1, 8):
             if self.cancel_event.is_set():
                 raise UserCancelled()
             time.sleep(1.5 if attempt > 1 else 2.0)
-            rc, uid_out = self.run_cmd(self.adb_cmd("shell", "id"), stream=False, check=False, quiet=True)
+            rc, uid_out = self.run_cmd(self.adb_cmd("shell", "id", usb=True), stream=False, check=False, quiet=True)
             if rc == 0 and "uid=0(root)" in uid_out:
                 return
         raise RuntimeError("Could not obtain root ADB over USB. Ensure Q-HEN Android 15 is booted and USB Debugging is authorized.")
 
     def _wait_for_fastboot_device(self, timeout=90):
-        if not shutil.which("fastboot"):
-            raise RuntimeError("fastboot is not installed. Run '1. First-Time Linux Setup' (or install android-tools-fastboot / fastboot) first.")
+        pmode = detect_platform_mode()
+        if not resolve_fastboot_bin(prefer_windows=(pmode == "wsl2"), platform_mode=pmode):
+            raise RuntimeError("fastboot is not installed. Run '1. First-Time Setup' first.")
         self.log("Waiting for Portal in userspace fastbootd mode...", "info")
         deadline = time.time() + timeout
         while not self.cancel_event.is_set() and time.time() < deadline:
-            _, out = self.run_cmd(["fastboot", "devices"], stream=False, check=False, quiet=True)
+            _, out = self.run_cmd(self.fastboot_cmd("devices"), stream=False, check=False, quiet=True)
             devs = []
             for ln in out.splitlines():
                 parts = ln.strip().split()
@@ -2981,23 +3560,25 @@ class WizardEngine:
             time.sleep(min(0.5, max(0.05, end - time.time())))
 
     def wait_for_usb_sideload_and_flash(self, zip_path):
+        self.usb_adb_mode = True
         self.set_milestone("sideload", "active")
         with self.lock:
             self.status = "waiting_sideload"
         self.set_banner(
             "warn",
             "CRITICAL USB ORDER — Enter Android Recovery (~3–5 min)",
-            "1) Keep USB-C UNPLUGGED and hold VOLUME UP + Power into Recovery.  2) NOW plug USB-C into your PC and pick 'Apply update from ADB'.",
+            "1) Keep USB-C UNPLUGGED and hold VOLUME UP + Power into Recovery.  2) NOW plug USB-C into your PC and pick 'Apply update from ADB'.  What you should see: Android Recovery displays 'Now send the package you want to apply...'",
         )
         self.log("Waiting for Portal in USB 'sideload' mode...", "info")
         sideload_serial = ""
+        pmode = detect_platform_mode()
         while not self.cancel_event.is_set():
-            _, out = self.run_cmd(["adb", "devices"], stream=False, check=False, quiet=True)
+            _, out = self.run_cmd(self.adb_cmd("devices", usb=True, include_serial=False), stream=False, check=False, quiet=True)
             sideload_devs = [ln.split("\t")[0] for ln in out.splitlines() if "\tsideload" in ln]
             if sideload_devs:
                 sideload_serial = sideload_devs[0]
                 break
-            if "no permissions" in out and not self.no_sudo:
+            if "no permissions" in out and not self.no_sudo and pmode == "linux":
                 self.log("Restarting ADB server with elevated permissions...", "warn")
                 subprocess.run(["sudo", "-n", "adb", "kill-server"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 subprocess.run(["sudo", "-n", "adb", "start-server"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -3009,9 +3590,11 @@ class WizardEngine:
         self.set_banner(
             "info",
             f"Sideloading {zip_path.name} (~3–5 min)...",
-            "Do NOT unplug USB-C. Pausing near 47% or finishing at 94% is completely normal for Android OTA sideloads.",
+            "Do NOT unplug USB-C. What you should see: progress climbs steadily on PC and Portal; pausing near 47% or finishing at 94% is normal.",
         )
-        self.run_cmd(["adb", "-s", sideload_serial, "sideload", zip_path])
+        with self.lock:
+            self.adb_serial = sideload_serial
+        self.run_cmd(self.adb_cmd("sideload", pathlib.Path(zip_path), usb=True))
         self.set_milestone("sideload", "done")
         with self.lock:
             self.status = "done"
@@ -3019,13 +3602,24 @@ class WizardEngine:
         self.set_banner(
             "success",
             "Complete! Reboot your PlayStation Portal",
-            "Select 'Reboot system now' in Android Recovery on the Portal.",
+            "What you should see: 'Install from ADB completed with status 0' in Android Recovery. Select 'Reboot system now' on the Portal.",
         )
 
     def start_mode(self, mode, apk_ids=None, local_apk="", options=None):
         apk_ids = apk_ids or []
         options = options or {}
+        if mode not in MODE_META:
+            raise RuntimeError(f"Unknown mode: {mode}")
+        pmode = detect_platform_mode()
+        if pmode in ("windows", "macos") and mode not in NATIVE_WIN_MAC_MODES:
+            raise RuntimeError(
+                f"'{MODE_META[mode]['title']}' requires Linux Q-HEN tools (qhen_serve / ext4 image builder). "
+                "On Windows 11, run PortALL inside WSL2 Ubuntu (no Live USB reboot needed), or boot a Linux Mint 27 Live USB."
+            )
         use_proxy = bool(options.get("use_proxy", False))
+        if pmode == "wsl2" and mode in ("safe_update_600", "temp_root", "unlock") and not use_proxy:
+            use_proxy = True
+            options = {**options, "use_proxy": True}
         update_method = options.get("update_method", "sideload")
         extra_action = options.get("extra_action", "create")
 
@@ -3044,6 +3638,7 @@ class WizardEngine:
             self.proxy_addr = ""
             self.use_proxy = use_proxy
             self.adb_serial = ""
+            self.usb_adb_mode = mode in ("usb_apps", "update", "stock", "play_protect", "extra_storage")
             self.portal_free_mb = None
             self.live_progress = ""
             self.model = ""
@@ -3287,7 +3882,7 @@ class WizardEngine:
 
                 # Run upstream read-only preflight (--install --dry-run) before presenting the Safety Gate
                 self.log("Running read-only Q-HEN unlock preflight (qhen_unlock --install --dry-run)...", "info")
-                self.run_cmd(self.adb_cmd("push", unlock_bin, "/data/local/tmp/qhen_unlock"))
+                self._adb_push_verified(unlock_bin, "/data/local/tmp/qhen_unlock")
                 self.run_cmd(self.adb_cmd("shell", "chmod", "755", "/data/local/tmp/qhen_unlock"))
                 dry_rc, dry_out = self.run_cmd(
                     self.adb_cmd("shell", "/data/local/tmp/qhen_unlock", "--install", "--dry-run"),
@@ -3342,7 +3937,7 @@ class WizardEngine:
                 self.set_banner(
                     "danger",
                     "Unlocking Bootloader — HANDS OFF PORTAL (~3–5 min)",
-                    "The Portal will wipe data and automatically reboot 3 TIMES. Do not press Power while Android 15 builds on your PC.",
+                    "The Portal will wipe data and automatically reboot 3 TIMES while Android 15 builds on your PC. What you should see: an 'unlocked / different OS' notice on boot before entering Android Recovery.",
                 )
                 unlock_rc, unlock_out = self.run_cmd(
                     self.adb_cmd("shell", "/data/local/tmp/qhen_unlock", "--install"),
@@ -3375,8 +3970,9 @@ class WizardEngine:
                     raise RuntimeError(f"Missing decrypted stock zip at {DECRYPTED_ZIP}.")
 
                 if update_method == "fastboot":
-                    if not shutil.which("fastboot"):
-                        raise RuntimeError("fastboot is not installed. Run '1. First-Time Linux Setup' first.")
+                    pmode = detect_platform_mode()
+                    if not resolve_fastboot_bin(prefer_windows=(pmode == "wsl2"), platform_mode=pmode):
+                        raise RuntimeError("fastboot is not installed. Run '1. First-Time Setup' first.")
                     self.set_milestone("adb", "active")
                     self.set_banner(
                         "info",
@@ -3414,11 +4010,11 @@ class WizardEngine:
                         "Flashing System Images via fastbootd (~1–2 min) — Do NOT Unplug USB-C",
                         "Rebooting Portal into userspace fastbootd and flashing ONLY system and vbmeta_system.",
                     )
-                    self.run_cmd(self.adb_cmd("reboot", "fastboot"))
+                    self.run_cmd(self.adb_cmd("reboot", "fastboot", usb=True))
                     fb_serial = self._wait_for_fastboot_device()
-                    self.run_cmd(["fastboot", "-s", fb_serial, "flash", "system", sys_img])
-                    self.run_cmd(["fastboot", "-s", fb_serial, "flash", "vbmeta_system", vbmeta_sys_img])
-                    self.run_cmd(["fastboot", "-s", fb_serial, "reboot"])
+                    self.run_cmd(self.fastboot_cmd("-s", fb_serial, "flash", "system", sys_img))
+                    self.run_cmd(self.fastboot_cmd("-s", fb_serial, "flash", "vbmeta_system", vbmeta_sys_img))
+                    self.run_cmd(self.fastboot_cmd("-s", fb_serial, "reboot"))
                     self.set_milestone("flash", "done")
                     with self.lock:
                         self.status = "done"
@@ -3484,7 +4080,7 @@ class WizardEngine:
                 self.set_banner(
                     "warn",
                     "Register Your GSF ID on Google's Uncertified Page",
-                    "1) Copy your decimal GSF ID below.  2) Open google.com/android/uncertified/ and submit it.  3) Return here and click 'Apply Certification Now'.",
+                    "1) Copy your decimal GSF ID below.  2) Open google.com/android/uncertified/ and submit it (What you should see: 'Android ID registered' beneath the form).  3) Return here and click 'Apply Certification Now'.",
                 )
                 self.play_protect_event.wait()
                 if self.cancel_event.is_set():
@@ -3536,8 +4132,9 @@ class WizardEngine:
                 )
 
             elif mode == "extra_storage":
-                if not shutil.which("fastboot"):
-                    raise RuntimeError("fastboot is not installed. Run '1. First-Time Linux Setup' first.")
+                pmode = detect_platform_mode()
+                if not resolve_fastboot_bin(prefer_windows=(pmode == "wsl2"), platform_mode=pmode):
+                    raise RuntimeError("fastboot is not installed. Run '1. First-Time Setup' first.")
 
                 if extra_action == "remove":
                     self.set_milestone("adb", "active")
@@ -3551,13 +4148,13 @@ class WizardEngine:
                         "Removing Extra Storage Partition (/sdcard/Extra)",
                         "Rebooting into fastbootd and deleting logical partition 'extra'. Keep USB-C connected.",
                     )
-                    self.run_cmd(self.adb_cmd("reboot", "fastboot"))
+                    self.run_cmd(self.adb_cmd("reboot", "fastboot", usb=True))
                     fb_serial = self._wait_for_fastboot_device()
-                    self.run_cmd(["fastboot", "-s", fb_serial, "delete-logical-partition", "extra"])
+                    self.run_cmd(self.fastboot_cmd("-s", fb_serial, "delete-logical-partition", "extra"))
                     self.set_milestone("fastboot", "done")
 
                     self.set_milestone("finish", "active")
-                    self.run_cmd(["fastboot", "-s", fb_serial, "reboot"])
+                    self.run_cmd(self.fastboot_cmd("-s", fb_serial, "reboot"))
                     self.set_milestone("finish", "done")
                     with self.lock:
                         self.status = "done"
@@ -3610,10 +4207,10 @@ class WizardEngine:
                         f"Creating /sdcard/Extra ({size_mib} MiB) in fastbootd — Do NOT Unplug USB-C",
                         "Rebooting into userspace fastbootd, creating logical partition 'extra', and rebooting back to Android 15.",
                     )
-                    self.run_cmd(self.adb_cmd("reboot", "fastboot"))
+                    self.run_cmd(self.adb_cmd("reboot", "fastboot", usb=True))
                     fb_serial = self._wait_for_fastboot_device()
-                    self.run_cmd(["fastboot", "-s", fb_serial, "create-logical-partition", "extra", str(size_bytes)])
-                    self.run_cmd(["fastboot", "-s", fb_serial, "reboot"])
+                    self.run_cmd(self.fastboot_cmd("-s", fb_serial, "create-logical-partition", "extra", str(size_bytes)))
+                    self.run_cmd(self.fastboot_cmd("-s", fb_serial, "reboot"))
                     self.set_milestone("fastboot", "done")
 
                     self.set_milestone("format", "active")
@@ -3873,13 +4470,21 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .row { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
 
-  .banner { padding: 10px 15px; height: 86px; display: flex; flex-direction: column; justify-content: center; overflow-y: auto; border-radius: 10px; border: 1px solid var(--border); margin-bottom: 12px; }
+  .banner { padding: 12px 16px; min-height: 76px; display: flex; flex-direction: column; justify-content: center; border-radius: 10px; border: 1px solid var(--border); margin-bottom: 12px; }
   .banner.info { background: #162447; border-color: #2c5282; }
   .banner.warn { background: #3b2208; border-color: #b7791f; }
   .banner.danger { background: #3b0d0d; border-color: #c53030; }
   .banner.success { background: rgba(58, 125, 96, 0.20); border-color: var(--sage-border); }
-  .banner strong { display: block; font-size: 0.98rem; margin-bottom: 2px; flex-shrink: 0; }
-  .banner #bannerMsg { font-size: 0.86rem; line-height: 1.35; }
+  .banner strong { display: block; font-size: 1.02rem; margin-bottom: 4px; flex-shrink: 0; }
+  .banner #bannerMsg { font-size: 0.89rem; line-height: 1.45; }
+
+  .proxy-card { background: #11203d; border: 1px solid #3b6cb7; border-radius: 11px; padding: 13px 15px; margin-bottom: 12px; }
+  .proxy-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; margin-top: 9px; }
+  .proxy-field { background: rgba(15, 23, 42, 0.72); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; }
+  .proxy-field .pf-lbl { font-size: 0.71rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .proxy-field .pf-val { font-size: 0.94rem; font-weight: 700; color: #f8fafc; margin-top: 2px; font-family: ui-monospace, SFMono-Regular, monospace; word-break: break-word; }
+  .proxy-field.hi { border-color: #60a5fa; background: rgba(37, 99, 235, 0.16); }
+  .proxy-field.hi .pf-val { color: #bfdbfe; font-size: 1.02rem; }
 
   .steps { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 12px; }
   .step { font-size: 0.78rem; padding: 5px 9px; border-radius: 6px; background: var(--inner); border: 1px solid var(--border); color: var(--muted); display: flex; gap: 5px; align-items: center; }
@@ -4155,6 +4760,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
     </div>
 
+    <!-- NATIVE WINDOWS / MACOS MODE NOTICE (shown only when a Linux/WSL2 mode is opened on Native Win/Mac) -->
+    <div class="card hidden" id="nativeModeNotice" style="border-color: var(--amber-border); background: var(--amber-bg);">
+      <div style="font-size: 0.9rem; font-weight: 700; color: var(--amber-text); margin-bottom: 6px;">Requires Linux Q-HEN Tools (WSL2 or Live USB)</div>
+      <div style="font-size: 0.83rem; color: #f8e5ba; line-height: 1.5;" id="nativeModeNoticeBody"></div>
+    </div>
+
     <!-- PACKAGES PANEL (shown for temp_root and usb_apps) -->
     <div class="card hidden" id="setupAppsCard">
       <div class="sec-header" style="margin-bottom: 8px;">
@@ -4277,6 +4888,27 @@ HTML_PAGE = r"""<!DOCTYPE html>
           </div>
         </div>
       </div>
+
+      <div class="hidden" id="wslFirewallBox" style="margin-top: 12px; padding: 11px 13px; border-radius: 10px; border: 1px solid var(--amber-border); background: var(--amber-bg);">
+        <div class="hidden" id="wslNatWarnRow" style="margin-bottom: 10px; padding-bottom: 9px; border-bottom: 1px solid rgba(217, 155, 45, 0.3);">
+          <div class="row" style="justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 5px;">
+            <strong style="font-size: 0.83rem; color: #fca5a5;">Action Needed: WSL2 Is in NAT Mode (Switch to Mirrored Networking)</strong>
+            <button class="secondary small" type="button" onclick="copyWslMirroredCmd()">Copy Mirrored Setup Command</button>
+          </div>
+          <div style="font-size: 0.78rem; color: #f8e5ba; line-height: 1.45;">
+            WSL2 currently has a private <code>172.x.x.x</code> NAT IP that your Portal cannot reach over Wi-Fi. Paste this once in Windows PowerShell, then relaunch PortALL:
+          </div>
+          <pre id="wslMirroredCmdText" style="margin: 6px 0 0; padding: 7px; border-radius: 8px; background: rgba(7, 13, 25, 0.75); color: #cbd5e1; font-size: 0.72rem; overflow-x: auto; white-space: pre-wrap; word-break: break-all;"></pre>
+        </div>
+        <div class="row" style="justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px;">
+          <strong style="font-size: 0.83rem; color: var(--amber-text);">Windows 11 + WSL2 One-Time Firewall Rule (TCP 8080, Local Subnet)</strong>
+          <button class="secondary small" type="button" onclick="copyWslFirewallCmd()">Copy PowerShell Command</button>
+        </div>
+        <div style="font-size: 0.78rem; color: #f8e5ba; line-height: 1.45;">
+          Run this once in any Windows <strong>PowerShell</strong> window (auto-prompts for Admin UAC) so your Portal can reach PortALL's proxy on port <code>8080</code>:
+        </div>
+        <pre id="wslFirewallCmdText" style="margin: 8px 0 0; padding: 8px; border-radius: 8px; background: rgba(7, 13, 25, 0.75); color: #cbd5e1; font-size: 0.72rem; overflow-x: auto; white-space: pre-wrap; word-break: break-all;"></pre>
+      </div>
     </div>
 
     <!-- OPTIONAL QREMOTELAN PANEL (shown for temp_root) -->
@@ -4294,6 +4926,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div class="row">
         <button class="small" id="btnCacheQrl" onclick="cacheQRemoteLan()">Cache qRemoteLan (~1m)</button>
       </div>
+      <div class="subtitle hidden" id="qrlPayloadPathSetup" style="font-size: 0.76rem; margin-top: 7px;"></div>
       <div class="prep-bar hidden" id="prepBarQrl" style="margin-top: 9px;">
         <span class="prep-text"></span>
         <button class="danger small hidden prep-cancel" onclick="cancelPrep()">Cancel</button>
@@ -4359,6 +4992,45 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div id="bannerMsg">Preparing environment...</div>
     </div>
 
+    <div class="proxy-card hidden" id="proxyCheatCard">
+      <div class="row" style="justify-content: space-between; align-items: center;">
+        <strong style="font-size: 0.94rem; color: #dbeafe;">Enter These Exact Values on Your PlayStation Portal</strong>
+        <span class="badge safe" style="font-size: 0.7rem;">Saved Across Reboots</span>
+      </div>
+      <div class="subtitle" style="font-size: 0.8rem; margin-top: 4px; color: #cbd5e1;">
+        On Portal: <strong>Settings &rarr; Network &rarr; Set Up Internet Connection &rarr; scroll to the bottom &rarr; Set Up Manually</strong> (do <em>not</em> tap your Wi-Fi name directly).
+      </div>
+      <div class="proxy-grid">
+        <div class="proxy-field">
+          <div class="pf-lbl">SSID (Wi-Fi Network)</div>
+          <div class="pf-val" id="pcSsid">Your Wi-Fi name</div>
+        </div>
+        <div class="proxy-field">
+          <div class="pf-lbl">Security</div>
+          <div class="pf-val" id="pcSec">WPA2-PSK</div>
+        </div>
+        <div class="proxy-field">
+          <div class="pf-lbl">Password &amp; IP / DNS</div>
+          <div class="pf-val" style="font-family: inherit; font-size: 0.84rem;">Your Wi-Fi password &bull; IP &amp; DNS: Automatic</div>
+        </div>
+        <div class="proxy-field">
+          <div class="pf-lbl">Proxy Server</div>
+          <div class="pf-val">Use</div>
+        </div>
+        <div class="proxy-field hi">
+          <div class="pf-lbl">Proxy Address</div>
+          <div class="pf-val" id="pcHostIp">--</div>
+        </div>
+        <div class="proxy-field hi">
+          <div class="pf-lbl">Port Number</div>
+          <div class="pf-val" id="pcPort">8080</div>
+        </div>
+      </div>
+      <div class="subtitle" style="font-size: 0.79rem; margin-top: 8px; color: #dbeafe;">
+        <strong>Then:</strong> Dismiss the keyboard &rarr; scroll down &rarr; tap <strong>Connect</strong> &rarr; exit Settings &rarr; tap <strong>PS icon &rarr; Sign In Manually</strong> (or Legal Notices &rarr; Other Documents) &rarr; tap <strong>Jailbreak</strong> ONCE.
+      </div>
+    </div>
+
     <div class="steps" id="milestoneRow"></div>
 
     <div class="card hidden" id="tempRootBox" style="border-color: var(--sage-border);">
@@ -4381,6 +5053,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <p class="subtitle" style="margin: 6px 0 9px; font-size: 0.78rem;">
           Offline AP mode: click <strong>1. Prepare Portal</strong>, switch your Portal to Home Wi-Fi (do not reboot), click <strong>Stop Hotspot</strong>, then use <strong>Connect to PS5</strong> on the Temporary Root page. LAN Proxy mode: click <strong>Connect to PS5</strong> directly below.
         </p>
+        <div class="subtitle hidden" id="qrlPayloadPathSess" style="font-size: 0.76rem; margin-bottom: 8px;"></div>
         <div class="row" style="margin-bottom: 8px; gap: 7px;">
           <button class="sage small qrl-btn" onclick="tempRootQRemoteLan('prepare-portal')">1. Prepare Portal (AP &rarr; Home LAN)</button>
           <button class="secondary small qrl-btn" onclick="tempRootQRemoteLan('status')">Status</button>
@@ -4603,6 +5276,9 @@ function renderCredits() {
 
 function syncTestedBadges() {
   if (!preflight || !preflight.mode_meta) return;
+  const pmode = preflight.platform_mode || "linux";
+  const isNativeWinMac = (pmode === "windows" || pmode === "macos");
+  const nativeModes = preflight.native_supported_modes || ["usb_apps", "play_protect", "extra_storage"];
   for (const [id, meta] of Object.entries(preflight.mode_meta)) {
     const el = document.getElementById("tag-" + id);
     if (!el) continue;
@@ -4612,6 +5288,24 @@ function syncTestedBadges() {
     } else {
       el.className = "badge untested";
       el.textContent = "Untested";
+    }
+    const tagsWrap = el.parentElement && el.parentElement.parentElement;
+    if (tagsWrap) {
+      const etaEl = tagsWrap.querySelector(".eta-tag");
+      let platPill = tagsWrap.querySelector(".plat-req-pill");
+      const needsLinux = isNativeWinMac && !nativeModes.includes(id);
+      if (needsLinux) {
+        if (etaEl) etaEl.classList.add("hidden");
+        if (!platPill) {
+          platPill = document.createElement("span");
+          platPill.className = "badge perm plat-req-pill";
+          tagsWrap.appendChild(platPill);
+        }
+        platPill.textContent = pmode === "windows" ? "WSL2 / Linux" : "Linux USB";
+      } else {
+        if (etaEl) etaEl.classList.remove("hidden");
+        if (platPill) platPill.remove();
+      }
     }
   }
 }
@@ -4641,12 +5335,37 @@ function renderSetupPermPills() {
     chips.push(statChip(p.e2fsprogs_ok ? "e2fsprogs: Ready" : "e2fsprogs: Missing", p.e2fsprogs_ok ? "ok" : "warn"));
     chips.push(statChip(p.decrypted_zip ? "Decrypted 8.0.0.zip: Ready" : "Decrypted 8.0.0.zip: Missing", p.decrypted_zip ? "ok" : "bad"));
   } else if (setupMode === "play_protect") {
-    chips.push(statChip(p.adb_installed ? "ADB: Ready" : "ADB: Missing", p.adb_installed ? "ok" : "bad"));
+    const usbAdbOk = (p.platform_mode === "wsl2") ? p.win_adb_installed : p.adb_installed;
+    chips.push(statChip(usbAdbOk ? (p.platform_mode === "wsl2" ? "Windows USB ADB: Ready" : "ADB: Ready") : "ADB: Missing", usbAdbOk ? "ok" : "bad"));
   } else if (setupMode === "extra_storage") {
-    chips.push(statChip(p.adb_installed ? "ADB: Ready" : "ADB: Missing", p.adb_installed ? "ok" : "bad"));
-    chips.push(statChip(p.fastboot_installed ? "Fastboot: Ready" : "Fastboot: Missing", p.fastboot_installed ? "ok" : "bad"));
+    const usbAdbOk = (p.platform_mode === "wsl2") ? p.win_adb_installed : p.adb_installed;
+    const usbFbOk = (p.platform_mode === "wsl2") ? p.win_fastboot_installed : p.fastboot_installed;
+    chips.push(statChip(usbAdbOk ? (p.platform_mode === "wsl2" ? "Windows USB ADB: Ready" : "ADB: Ready") : "ADB: Missing", usbAdbOk ? "ok" : "bad"));
+    chips.push(statChip(usbFbOk ? (p.platform_mode === "wsl2" ? "Windows USB Fastboot: Ready" : "Fastboot: Ready") : "Fastboot: Missing", usbFbOk ? "ok" : "bad"));
   }
   document.getElementById("setupPermPills").innerHTML = chips.join("");
+}
+
+async function copyWslFirewallCmd() {
+  const txt = (preflight && preflight.wsl_firewall_cmd) || "";
+  if (!txt) return;
+  try {
+    await navigator.clipboard.writeText(txt);
+    alert("PowerShell firewall command copied to clipboard. Paste it into PowerShell and click Yes on the Admin UAC prompt.");
+  } catch {
+    alert("Select the command text in the box and press Ctrl+C.");
+  }
+}
+
+async function copyWslMirroredCmd() {
+  const txt = (preflight && preflight.wsl_mirrored_cmd) || "";
+  if (!txt) return;
+  try {
+    await navigator.clipboard.writeText(txt);
+    alert("Mirrored networking command copied! Paste it into Windows PowerShell, then relaunch PortALL.");
+  } catch {
+    alert("Select the command text in the box and press Ctrl+C.");
+  }
 }
 
 function setSafeUpdateConn(val) {
@@ -4832,6 +5551,65 @@ function openSetup(mode) {
   permCard.classList.add("hidden");
   unt.classList.toggle("hidden", !!meta.tested);
 
+  const pmode = (preflight && preflight.platform_mode) || "linux";
+  const nativeSupported = (preflight && preflight.native_supported_modes) || ["usb_apps", "play_protect", "extra_storage"];
+  const isNativeBlocked = (pmode === "windows" || pmode === "macos") && !nativeSupported.includes(mode);
+  const nativeBox = document.getElementById("nativeModeNotice");
+  const nativeBody = document.getElementById("nativeModeNoticeBody");
+  if (nativeBox && nativeBody) {
+    nativeBox.classList.toggle("hidden", !isNativeBlocked);
+    if (isNativeBlocked) {
+      nativeBody.innerHTML = pmode === "windows"
+        ? `This mode needs Linux Q-HEN tools (<code>qhen_serve</code> / <code>ext4</code> image builder). On <strong>Windows 11</strong>, run PortALL inside <strong>WSL2 Ubuntu</strong> (zero reboot, uses your Windows USB <code>adb.exe</code> automatically), or boot a <strong>Linux Mint 27 Live USB</strong>. Native Windows supports <strong>Install Apps</strong>, <strong>Play Protect Certification</strong>, and <strong>Extra Storage</strong> directly.`
+        : `This mode needs Linux Q-HEN tools (<code>qhen_serve</code> / <code>ext4</code> image builder). Boot a <strong>Linux Mint 27 Live USB</strong> (or Linux VM with bridged networking + USB passthrough). Native macOS supports <strong>Install Apps</strong>, <strong>Play Protect Certification</strong>, and <strong>Extra Storage</strong> directly.`;
+    }
+  }
+  btn.disabled = isNativeBlocked;
+
+  const wslFwBox = document.getElementById("wslFirewallBox");
+  const wslFwTxt = document.getElementById("wslFirewallCmdText");
+  const wslNatRow = document.getElementById("wslNatWarnRow");
+  const wslMirTxt = document.getElementById("wslMirroredCmdText");
+  const showWslFw = (pmode === "wsl2") && ["safe_update_600", "temp_root", "unlock"].includes(mode) && !!(preflight && preflight.wsl_firewall_cmd);
+  if (wslFwBox && wslFwTxt) {
+    wslFwBox.classList.toggle("hidden", !showWslFw);
+    if (showWslFw) wslFwTxt.textContent = preflight.wsl_firewall_cmd;
+  }
+  if (wslNatRow && wslMirTxt) {
+    const showNat = showWslFw && !!(preflight && preflight.wsl_nat_mode && preflight.wsl_mirrored_cmd);
+    wslNatRow.classList.toggle("hidden", !showNat);
+    if (showNat) wslMirTxt.textContent = preflight.wsl_mirrored_cmd;
+  }
+  if (pmode === "wsl2" && ["safe_update_600", "temp_root", "unlock"].includes(mode)) {
+    optSafeUpdateConn = "proxy";
+    optUseProxy = true;
+  }
+  const apCard = document.getElementById("choice-conn-ap");
+  const pxCard = document.getElementById("choice-conn-proxy");
+  const safeApCard = document.getElementById("choice-safe-ap");
+  if (apCard && pxCard) {
+    const isWsl = (pmode === "wsl2");
+    apCard.style.opacity = isWsl ? "0.45" : "";
+    apCard.style.pointerEvents = isWsl ? "none" : "";
+    const apTitle = apCard.querySelector(".choice-title");
+    const pxTitle = pxCard.querySelector(".choice-title");
+    if (apTitle) apTitle.innerHTML = isWsl
+      ? `Offline Wi-Fi AP <span class="badge untested">Linux / Live USB only</span>`
+      : `Offline Wi-Fi AP <span class="badge safe">Recommended</span>`;
+    if (pxTitle) pxTitle.innerHTML = isWsl
+      ? `LAN HTTP Proxy <span class="badge safe">Recommended</span>`
+      : `LAN HTTP Proxy`;
+  }
+  if (safeApCard) {
+    const isWsl = (pmode === "wsl2");
+    safeApCard.style.opacity = isWsl ? "0.45" : "";
+    safeApCard.style.pointerEvents = isWsl ? "none" : "";
+    const sTitle = safeApCard.querySelector(".choice-title");
+    if (sTitle) sTitle.innerHTML = isWsl
+      ? `Online Wi-Fi AP <span class="badge untested">Linux / Live USB only</span>`
+      : `Online Wi-Fi AP`;
+  }
+
   if (mode === "safe_update_600") {
     badge.className = "badge usb"; badge.textContent = "FW <6.0.0 Only";
     eta.textContent = "~5–10 min";
@@ -4956,40 +5734,57 @@ async function refreshPreflight(userClicked=false) {
       lastCheckedAt = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
     }
     const p = preflight;
+    const pmode = p.platform_mode || "linux";
+    const isNativeWinMac = (pmode === "windows" || pmode === "macos");
     const minGb = p.min_disk_gb || 10;
     document.getElementById("workDirLabel").textContent = "Workspace: " + p.work_dir;
     const apkDirEl = document.getElementById("apkDirLabel");
     if (apkDirEl && p.apk_dir) apkDirEl.innerHTML = `(saved in <code>${esc(p.apk_dir)}</code>)`;
 
-    const chips = [
-      statChip(p.qhen_serve ? (p.offline_airgapped ? "qhen_serve: Air-Gap Ready" : (p.offline_patched ? "qhen_serve: Rebuild Needed" : "qhen_serve: Needs Patch")) : "qhen_serve: Missing", p.offline_airgapped ? "ok" : (p.qhen_serve ? "warn" : "bad")),
-      statChip(p.exploit_repo ? "Exploit: Ready" : "Exploit: Missing", p.exploit_repo ? "ok" : "warn"),
-      statChip(p.adb_installed ? "ADB: Ready" : "ADB: Missing", p.adb_installed ? "ok" : "bad"),
-      statChip(p.fastboot_installed ? "Fastboot: Ready" : "Fastboot: Missing", p.fastboot_installed ? "ok" : "warn"),
-      statChip(p.mitmproxy_ok ? "mitmproxy: Ready" : "mitmproxy: Missing", p.mitmproxy_ok ? "ok" : "bad"),
-      statChip(p.e2fsprogs_ok ? "e2fsprogs: Ready" : "e2fsprogs: Missing", p.e2fsprogs_ok ? "ok" : "warn"),
-      ...(!p.offline_airgapped ? [statChip(p.docker_installed ? "Docker: Ready" : "Docker: Fallback Only", p.docker_installed ? "ok" : "warn")] : []),
-      statChip(p.pup_cached ? "8.0.0.pup: Cached" : "8.0.0.pup: Missing", p.pup_cached ? "ok" : "warn"),
-      statChip(p.gsi_cached ? "Android 15 GSI: Cached" : "Android 15 GSI: Missing", p.gsi_cached ? "ok" : "warn"),
-      statChip(p.decrypted_zip ? `8.0.0.zip: Ready${p.decrypted_zip_mb ? " (" + Math.round(p.decrypted_zip_mb) + " MB)" : ""}` : "8.0.0.zip: Not Yet", p.decrypted_zip ? "ok" : "warn"),
-      ...(p.live_usb ? [statChip("Live USB (RAM — back up 8.0.0.zip!)", "warn")] : []),
-      statChip(p.ap_capable === true ? "Wi-Fi AP: Supported" : (p.ap_capable === false ? "Wi-Fi AP: Unsupported" : "Wi-Fi AP: Unknown"), p.ap_capable === true ? "ok" : "warn"),
-      statChip(`Free Disk: ${p.disk_free_gb} GB`, p.disk_free_gb >= minGb ? "ok" : "bad"),
-    ];
+    let chips = [];
+    if (isNativeWinMac) {
+      const osLabel = pmode === "windows" ? "Native Windows Mode (USB Tools)" : "Native macOS Mode (USB Tools)";
+      chips = [
+        statChip(osLabel, "ok"),
+        statChip(p.adb_installed ? "ADB: Ready" : "ADB: Missing", p.adb_installed ? "ok" : "bad"),
+        statChip(p.fastboot_installed ? "Fastboot: Ready" : "Fastboot: Missing", p.fastboot_installed ? "ok" : "warn"),
+        statChip(`Free Disk: ${p.disk_free_gb} GB`, p.disk_free_gb >= minGb ? "ok" : "bad"),
+      ];
+    } else {
+      chips = [
+        ...(pmode === "wsl2" ? [statChip("Windows 11 + WSL2 Mode (LAN Proxy + Windows USB)", "ok")] : []),
+        ...(pmode === "wsl2" && p.wsl_nat_mode ? [statChip("WSL2 NAT Mode — Enable Mirrored Networking", "warn")] : []),
+        statChip(p.qhen_serve ? (p.offline_airgapped ? "qhen_serve: Air-Gap Ready" : (p.offline_patched ? "qhen_serve: Rebuild Needed" : "qhen_serve: Needs Patch")) : "qhen_serve: Missing", p.offline_airgapped ? "ok" : (p.qhen_serve ? "warn" : "bad")),
+        statChip(p.exploit_repo ? "Exploit: Ready" : "Exploit: Missing", p.exploit_repo ? "ok" : "warn"),
+        statChip(p.adb_installed ? "ADB: Ready" : "ADB: Missing", p.adb_installed ? "ok" : "bad"),
+        ...(pmode === "wsl2" ? [
+          statChip(p.win_adb_installed ? "Win USB ADB: Ready" : "Win USB ADB: Missing", p.win_adb_installed ? "ok" : "warn"),
+          statChip(p.win_fastboot_installed ? "Win USB Fastboot: Ready" : "Win USB Fastboot: Missing", p.win_fastboot_installed ? "ok" : "warn"),
+        ] : [
+          statChip(p.fastboot_installed ? "Fastboot: Ready" : "Fastboot: Missing", p.fastboot_installed ? "ok" : "warn"),
+        ]),
+        statChip(p.mitmproxy_ok ? "mitmproxy: Ready" : "mitmproxy: Missing", p.mitmproxy_ok ? "ok" : "bad"),
+        statChip(p.e2fsprogs_ok ? "e2fsprogs: Ready" : "e2fsprogs: Missing", p.e2fsprogs_ok ? "ok" : "warn"),
+        ...(pmode === "linux" && !p.offline_airgapped ? [statChip(p.docker_installed ? "Docker: Ready" : "Docker: Fallback Only", p.docker_installed ? "ok" : "warn")] : []),
+        statChip(p.pup_cached ? "8.0.0.pup: Cached" : "8.0.0.pup: Missing", p.pup_cached ? "ok" : "warn"),
+        statChip(p.gsi_cached ? "Android 15 GSI: Cached" : "Android 15 GSI: Missing", p.gsi_cached ? "ok" : "warn"),
+        statChip(p.decrypted_zip ? `8.0.0.zip: Ready${p.decrypted_zip_mb ? " (" + Math.round(p.decrypted_zip_mb) + " MB)" : ""}` : "8.0.0.zip: Not Yet", p.decrypted_zip ? "ok" : "warn"),
+        ...(p.live_usb ? [statChip("Live USB (RAM — back up 8.0.0.zip!)", "warn")] : []),
+        ...(pmode === "linux" ? [statChip(p.ap_capable === true ? "Wi-Fi AP: Supported" : (p.ap_capable === false ? "Wi-Fi AP: Unsupported" : "Wi-Fi AP: Unknown"), p.ap_capable === true ? "ok" : "warn")] : []),
+        statChip(`Free Disk: ${p.disk_free_gb} GB`, p.disk_free_gb >= minGb ? "ok" : "bad"),
+      ];
+    }
     document.getElementById("preflightPills").innerHTML = chips.join("");
+    if (pmode === "wsl2") {
+      optUseProxy = true;
+    }
 
-    const setupReady = !!(p.offline_airgapped && p.exploit_repo && p.adb_installed && p.fastboot_installed && p.mitmproxy_ok && p.e2fsprogs_ok);
-    const cacheReady = !!((p.pup_cached || p.decrypted_zip) && p.gsi_cached && p.exploit_repo);
-    const btnSetup = document.getElementById("btnFirstSetup");
-    btnSetup.className = setupReady ? "small sage" : "small";
-    btnSetup.textContent = setupReady ? t("btn_setup_ready") : t("btn_setup");
     const btnPrep = document.getElementById("btnPrepareCache");
-    btnPrep.className = cacheReady ? "small sage" : "small";
-    btnPrep.textContent = cacheReady ? t("btn_cache_ready") : t("btn_cache");
+    if (btnPrep) btnPrep.classList.toggle("hidden", isNativeWinMac);
     const btnUpd = document.getElementById("btnUpdateUpstream");
-    if (btnUpd) btnUpd.classList.toggle("hidden", !p.qhen_dir);
+    if (btnUpd) btnUpd.classList.toggle("hidden", isNativeWinMac || !p.qhen_dir);
     const btnBkp = document.getElementById("btnBackupZip");
-    if (btnBkp) btnBkp.classList.toggle("hidden", !p.decrypted_zip);
+    if (btnBkp) btnBkp.classList.toggle("hidden", isNativeWinMac || !p.decrypted_zip);
     syncPrepButtons();
 
     const qrl = p.qremotelan || {};
@@ -5017,6 +5812,17 @@ async function refreshPreflight(userClicked=false) {
     }
     const qrlStand = document.getElementById("qrlStandaloneRow");
     if (qrlStand) qrlStand.classList.toggle("hidden", !qrl.installed);
+    for (const pid of ["qrlPayloadPathSetup", "qrlPayloadPathSess"]) {
+      const pel = document.getElementById(pid);
+      if (pel) {
+        if (qrl.installed && qrl.ps5_payload) {
+          pel.classList.remove("hidden");
+          pel.innerHTML = `PS5 payload file: <code>${esc(qrl.ps5_payload)}</code> (load on your homebrew PS5)`;
+        } else {
+          pel.classList.add("hidden");
+        }
+      }
+    }
 
     syncTestedBadges();
     renderCredits();
@@ -5236,39 +6042,53 @@ function shortTs(ts) {
 function syncPrepButtons() {
   if (!preflight) return;
   const p = preflight;
+  const pmode = p.platform_mode || "linux";
+  const isNativeWinMac = (pmode === "windows" || pmode === "macos");
   const ui = p.ui_meta || {};
-  const setupReady = !!(p.offline_airgapped && p.exploit_repo && p.adb_installed && p.fastboot_installed && p.mitmproxy_ok && p.e2fsprogs_ok);
+  const setupReady = isNativeWinMac
+    ? !!(p.adb_installed && p.fastboot_installed)
+    : (pmode === "wsl2"
+      ? !!(p.offline_airgapped && p.exploit_repo && p.adb_installed && p.win_adb_installed && p.win_fastboot_installed && p.mitmproxy_ok && p.e2fsprogs_ok)
+      : !!(p.offline_airgapped && p.exploit_repo && p.adb_installed && p.fastboot_installed && p.mitmproxy_ok && p.e2fsprogs_ok));
   const cacheReady = !!((p.pup_cached || p.decrypted_zip) && p.gsi_cached && p.exploit_repo);
   const btnSetup = document.getElementById("btnFirstSetup");
   if (btnSetup) {
     btnSetup.className = setupReady ? "small sage" : "small";
-    btnSetup.textContent = setupReady ? t("btn_setup_ready") : t("btn_setup");
+    if (isNativeWinMac) {
+      btnSetup.textContent = setupReady ? t("btn_setup_native_ready") : t("btn_setup_native");
+    } else if (pmode === "wsl2") {
+      btnSetup.textContent = setupReady ? t("btn_setup_wsl_ready") : t("btn_setup_wsl");
+    } else {
+      btnSetup.textContent = setupReady ? t("btn_setup_ready") : t("btn_setup");
+    }
   }
   const btnPrep = document.getElementById("btnPrepareCache");
   if (btnPrep) {
-    btnPrep.className = cacheReady ? "small sage" : "small";
+    btnPrep.className = (cacheReady ? "small sage" : "small") + (isNativeWinMac ? " hidden" : "");
     btnPrep.textContent = cacheReady ? t("btn_cache_ready") : t("btn_cache");
   }
   const btnUpd = document.getElementById("btnUpdateUpstream");
   if (btnUpd) {
+    const showUpd = !isNativeWinMac && !!p.qhen_dir;
     if (ui.upstream_updated_at) {
-      btnUpd.className = "small sage" + (p.qhen_dir ? "" : " hidden");
+      btnUpd.className = "small sage" + (showUpd ? "" : " hidden");
       btnUpd.textContent = `✓ ${t("btn_updated_short")} (${shortTs(ui.upstream_updated_at)})`;
       btnUpd.title = `Last updated: ${ui.upstream_updated_at}`;
     } else {
-      btnUpd.className = "secondary small" + (p.qhen_dir ? "" : " hidden");
+      btnUpd.className = "secondary small" + (showUpd ? "" : " hidden");
       btnUpd.textContent = t("btn_update_upstream");
       btnUpd.title = "";
     }
   }
   const btnBkp = document.getElementById("btnBackupZip");
   if (btnBkp) {
+    const showBkp = !isNativeWinMac && !!p.decrypted_zip;
     if (ui.backup_800_at) {
-      btnBkp.className = "small sage" + (p.decrypted_zip ? "" : " hidden");
+      btnBkp.className = "small sage" + (showBkp ? "" : " hidden");
       btnBkp.textContent = `✓ ${t("btn_backed_up_short")} (${shortTs(ui.backup_800_at)})`;
       btnBkp.title = `Last backed up: ${ui.backup_800_at}`;
     } else {
-      btnBkp.className = "secondary small" + (p.decrypted_zip ? "" : " hidden");
+      btnBkp.className = "secondary small" + (showBkp ? "" : " hidden");
       btnBkp.textContent = t("btn_backup_zip");
       btnBkp.title = "";
     }
@@ -5293,6 +6113,10 @@ const I18N = {
     sys_checks: "System Checks & Preparation",
     btn_setup: "1. First-Time Linux Setup (~1–2m)",
     btn_setup_ready: "✓ 1. Linux Setup Ready",
+    btn_setup_wsl: "1. First-Time WSL2 Setup (~1–2m)",
+    btn_setup_wsl_ready: "✓ 1. WSL2 Setup Ready",
+    btn_setup_native: "1. First-Time Setup (~30s)",
+    btn_setup_native_ready: "✓ 1. Platform-Tools Ready",
     btn_cache: "2. Prepare Offline Cache (~3–6m)",
     btn_cache_ready: "✓ 2. Offline Cache Ready",
     btn_update_upstream: "Update Upstream",
@@ -5348,6 +6172,10 @@ const I18N = {
     sys_checks: "システム確認と準備",
     btn_setup: "1. 初回Linuxセットアップ (~1–2分)",
     btn_setup_ready: "✓ 1. Linuxセットアップ完了",
+    btn_setup_wsl: "1. 初回WSL2セットアップ (~1–2分)",
+    btn_setup_wsl_ready: "✓ 1. WSL2セットアップ完了",
+    btn_setup_native: "1. 初回セットアップ (~30秒)",
+    btn_setup_native_ready: "✓ 1. Platform-Tools準備完了",
     btn_cache: "2. オフラインキャッシュ準備 (~3–6分)",
     btn_cache_ready: "✓ 2. オフラインキャッシュ準備完了",
     btn_update_upstream: "上流リポジトリを更新",
@@ -5403,6 +6231,10 @@ const I18N = {
     sys_checks: "Comprobaciones y preparación",
     btn_setup: "1. Configuración inicial Linux (~1–2m)",
     btn_setup_ready: "✓ 1. Linux listo",
+    btn_setup_wsl: "1. Configuración inicial WSL2 (~1–2m)",
+    btn_setup_wsl_ready: "✓ 1. WSL2 listo",
+    btn_setup_native: "1. Configuración inicial (~30s)",
+    btn_setup_native_ready: "✓ 1. Platform-Tools listo",
     btn_cache: "2. Preparar caché offline (~3–6m)",
     btn_cache_ready: "✓ 2. Caché offline lista",
     btn_update_upstream: "Actualizar repositorios",
@@ -5458,6 +6290,10 @@ const I18N = {
     sys_checks: "Vérifications et préparation",
     btn_setup: "1. Installation Linux (~1–2m)",
     btn_setup_ready: "✓ 1. Linux prêt",
+    btn_setup_wsl: "1. Installation WSL2 (~1–2m)",
+    btn_setup_wsl_ready: "✓ 1. WSL2 prêt",
+    btn_setup_native: "1. Installation initiale (~30s)",
+    btn_setup_native_ready: "✓ 1. Platform-Tools prêt",
     btn_cache: "2. Préparer le cache hors-ligne (~3–6m)",
     btn_cache_ready: "✓ 2. Cache hors-ligne prêt",
     btn_update_upstream: "Mettre à jour Q-HEN",
@@ -5513,6 +6349,10 @@ const I18N = {
     sys_checks: "Kiểm tra hệ thống & Chuẩn bị",
     btn_setup: "1. Cài đặt Linux lần đầu (~1–2p)",
     btn_setup_ready: "✓ 1. Linux đã sẵn sàng",
+    btn_setup_wsl: "1. Cài đặt WSL2 lần đầu (~1–2p)",
+    btn_setup_wsl_ready: "✓ 1. WSL2 đã sẵn sàng",
+    btn_setup_native: "1. Cài đặt lần đầu (~30g)",
+    btn_setup_native_ready: "✓ 1. Platform-Tools sẵn sàng",
     btn_cache: "2. Tải sẵn bộ đệm offline (~3–6p)",
     btn_cache_ready: "✓ 2. Bộ đệm offline sẵn sàng",
     btn_update_upstream: "Cập nhật Q-HEN mới nhất",
@@ -5568,6 +6408,10 @@ const I18N = {
     sys_checks: "系统检测与准备",
     btn_setup: "1. 首次 Linux 环境配置 (~1–2分钟)",
     btn_setup_ready: "✓ 1. Linux 环境已就绪",
+    btn_setup_wsl: "1. 首次 WSL2 环境配置 (~1–2分钟)",
+    btn_setup_wsl_ready: "✓ 1. WSL2 环境已就绪",
+    btn_setup_native: "1. 首次环境配置 (~30秒)",
+    btn_setup_native_ready: "✓ 1. Platform-Tools 已就绪",
     btn_cache: "2. 准备离线缓存 (~3–6分钟)",
     btn_cache_ready: "✓ 2. 离线缓存已就绪",
     btn_update_upstream: "更新上游工具",
@@ -5760,6 +6604,24 @@ async function pollState() {
     b.className = "banner " + (s.banner.tone || "info");
     document.getElementById("bannerTitle").textContent = s.banner.title;
     document.getElementById("bannerMsg").textContent = s.banner.message;
+
+    const pCard = document.getElementById("proxyCheatCard");
+    if (pCard) {
+      const showProxyCard = !!(s.use_proxy && s.status === "waiting_portal" && s.proxy_addr && !s.portal_ip);
+      pCard.classList.toggle("hidden", !showProxyCard);
+      if (showProxyCard) {
+        const [pHost, pPort] = String(s.proxy_addr).split(":");
+        const wi = s.wifi_info || {};
+        document.getElementById("pcSsid").textContent = wi.connected_wifi && wi.ssid
+          ? wi.ssid
+          : "Your router's Wi-Fi name (PC is on Ethernet)";
+        document.getElementById("pcSec").textContent = wi.connected_wifi && wi.security
+          ? wi.security
+          : "WPA2-PSK (your router's Wi-Fi security)";
+        document.getElementById("pcHostIp").textContent = pHost || s.proxy_addr;
+        document.getElementById("pcPort").textContent = pPort || "8080";
+      }
+    }
 
     document.getElementById("milestoneRow").innerHTML = (s.milestones || [])
       .map(m => `<div class="step ${esc(m.state)}"><span>${esc(m.label)}</span><span class="seta">${esc(m.eta || "")}</span></div>`).join("");
@@ -6080,8 +6942,10 @@ def main():
     args = parser.parse_args()
 
     set_work_dir(args.work_dir)
+    pmode = detect_platform_mode()
+    effective_no_sudo = args.no_sudo or (pmode in ("windows", "macos"))
 
-    if not args.no_sudo:
+    if not effective_no_sudo:
         if subprocess.run(["sudo", "-n", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
             print("Authenticating sudo once so PortALL can install tools or start/stop the Q-HEN Wi-Fi AP cleanly...")
             if subprocess.run(["sudo", "-v"]).returncode != 0:
@@ -6090,7 +6954,7 @@ def main():
         start_sudo_keepalive()
 
     global ENGINE
-    ENGINE = WizardEngine(no_sudo=args.no_sudo, iface=args.iface)
+    ENGINE = WizardEngine(no_sudo=effective_no_sudo, iface=args.iface)
     atexit.register(ENGINE.stop_qserve)
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port), WizardHandler)
@@ -6101,14 +6965,26 @@ def main():
         sys.exit(0)
 
     signal.signal(signal.SIGINT, _handle_sig)
-    signal.signal(signal.SIGTERM, _handle_sig)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _handle_sig)
 
     url = f"http://127.0.0.1:{args.port}"
-    print(f"\nPortALL running at {url}")
+    print(f"\nPortALL running at {url} (platform: {pmode})")
     print(f"Workspace: {WORK_DIR}")
     print("Press Ctrl+C in this terminal to shut down.\n")
     if not args.no_browser:
-        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+        def _open_browser():
+            if pmode == "wsl2" or sys.platform in ("cygwin", "msys"):
+                exp = (
+                    shutil.which("explorer.exe")
+                    or ("/mnt/c/Windows/explorer.exe" if os.path.exists("/mnt/c/Windows/explorer.exe") else None)
+                    or ("/c/Windows/explorer.exe" if os.path.exists("/c/Windows/explorer.exe") else None)
+                )
+                if exp:
+                    subprocess.Popen([exp, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return
+            webbrowser.open(url)
+        threading.Timer(0.6, _open_browser).start()
     server.serve_forever()
 
 
