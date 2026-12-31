@@ -109,6 +109,21 @@ MODE_META = {
 
 FREE_APP_CATALOG = [
     {
+        "id": "portal_launcher",
+        "name": "Portal Launcher",
+        "author": "kyozxx",
+        "category": "Portal Home Screen",
+        "desc": "Lightweight (~100 KB) controller-first home screen — works on both Q-HEN Android 15 and stock Temporary Root.",
+        "est_mb": 0.1,
+        "recommended": True,
+        "source": "github",
+        "repo": "kyozxx/Portal-Launcher",
+        "url_home": "https://github.com/kyozxx/Portal-Launcher",
+        "match": "portal-launcher",
+        "prefer": ["portal-launcher"],
+        "avoid": ["quiet-pad", "debug"],
+    },
+    {
         "id": "peasyo",
         "name": "PeaSyo",
         "author": "Geocld",
@@ -222,20 +237,6 @@ FREE_APP_CATALOG = [
         "prefix": "Obtainium-",
         "prefer": ["arm64-v8a", "app-release"],
         "avoid": ["fdroid", "x86", "armeabi"],
-    },
-    {
-        "id": "portal_launcher",
-        "name": "Portal Launcher",
-        "author": "kyozxx",
-        "category": "Portal Home Screen",
-        "desc": "Lightweight (~100 KB) controller-first Android home screen built for Q-HEN PlayStation Portals.",
-        "est_mb": 0.1,
-        "source": "github",
-        "repo": "kyozxx/Portal-Launcher",
-        "url_home": "https://github.com/kyozxx/Portal-Launcher",
-        "match": "portal-launcher",
-        "prefer": ["portal-launcher"],
-        "avoid": ["quiet-pad", "debug"],
     },
 ]
 CATALOG_BY_ID = {app["id"]: app for app in FREE_APP_CATALOG}
@@ -2185,9 +2186,19 @@ class WizardEngine:
         launch_pkg = new_pkgs[0] if new_pkgs else None
         if not launch_pkg:
             stem = apk_path.stem.lower()
-            for kw in ("peasyo", "chiaki", "ps5upload", "moonlight", "artemis", "betterxc", "fdroid", "obtainium"):
-                if kw in stem:
-                    launch_pkg = next((p for p in after if kw in p.lower()), None)
+            for stem_kw, pkg_kw in (
+                ("portal-launcher", "portalhome"),
+                ("peasyo", "peasyo"),
+                ("chiaki", "chiaki"),
+                ("ps5upload", "ps5upload"),
+                ("moonlight", "moonlight"),
+                ("artemis", "artemis"),
+                ("betterxc", "betterxc"),
+                ("fdroid", "fdroid"),
+                ("obtainium", "obtainium"),
+            ):
+                if stem_kw in stem:
+                    launch_pkg = next((p for p in after if pkg_kw in p.lower()), None)
                     break
         if auto_launch and launch_pkg:
             self.launch_pkg(launch_pkg)
@@ -3839,6 +3850,9 @@ function renderCatalog() {
       ? `${rawMb} MB APK · ~${instMb} MB installed`
       : `~${rawMb} MB APK · ~${instMb} MB installed`;
     const tagTxt = app.release_tag ? ` (${app.release_tag})` : "";
+    const recBadge = app.recommended
+      ? ` <span class="badge safe" style="margin-left:4px;padding:1px 6px;font-size:0.66rem;vertical-align:middle;">Recommended</span>`
+      : "";
     const cacheBtn = app.cached_file
       ? `<button class="sage small" title="Cached locally (${esc(app.cached_file)}) — click to re-download latest" onclick="cacheSingleApp('${esc(app.id)}', true)">&#10003; Cached</button>`
       : `<button class="secondary small" onclick="cacheSingleApp('${esc(app.id)}', false)">Cache</button>`;
@@ -3847,7 +3861,7 @@ function renderCatalog() {
         <label>
           <input type="checkbox" ${checked ? "checked" : ""} onchange="toggleAppSelection('${esc(app.id)}', this.checked)" />
           <span>
-            <strong>${esc(app.name)}</strong><span style="color:#9aa9bf;font-size:0.77rem;">${esc(tagTxt)} &middot; ${esc(app.category)}</span>
+            <strong>${esc(app.name)}</strong>${recBadge}<span style="color:#9aa9bf;font-size:0.77rem;">${esc(tagTxt)} &middot; ${esc(app.category)}</span>
             <span class="app-meta">${esc(app.desc)}</span>
           </span>
         </label>
@@ -3990,7 +4004,7 @@ function refreshProxyPreview() {
       : `Connect to Wi-Fi <code>PortALL</code>, tap <strong>PS icon &rarr; Sign In Manually</strong> (or Legal Notices &rarr; Other Documents), and tap <strong>Jailbreak</strong>.`;
     disc.innerHTML = `<strong>Notes:</strong><ul>
       <li><strong>Open Browser:</strong> ${openStep}</li>
-      <li><strong>Switching Apps:</strong> Once active, use Page 3's <em>Install &amp; Launch APK</em> or <em>Launch Selected App</em> controls to switch apps on stock firmware.</li>
+      <li><strong>Switching Apps:</strong> Check <strong>Portal Launcher</strong> above for a controller-driven home screen right on stock <code>6.0.0&ndash;7.3.0</code>, or use Page 3's <em>Install &amp; Launch APK</em> / <em>Launch Selected App</em> controls.</li>
       <li><strong>Before Stopping:</strong> Hold <strong>Power (~2–3s) &rarr; Power Off</strong> on the Portal first so it cannot reconnect to saved home Wi-Fi.</li>
       <li><strong>Reversible:</strong> Root and wireless ADB run in RAM only and vanish on reboot.</li>
     </ul>`;
