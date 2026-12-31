@@ -1,0 +1,25 @@
+# Keep public repo minimal: only portall.py, README.md, LICENSE, .gitignore
+AGENTS.md
+tests/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Never commit Sony firmware, decrypted zips, GSIs, APKs, or logs
+*.pup
+*.zip
+*.apk
+*.img
+*.img.xz
+*.tar.gz
+*.sha256
+*.log
+
+# Local workspaces & OS artifacts
+portall-work/
+portall-fresh-test/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,4799 @@
+#!/usr/bin/env python3
+"""
+PortALL — Local Web Wizard for PlayStation Portal (Q-HEN & qLiteOut)
+Standard-library Python 3 only.
+"""
+
+import argparse
+import atexit
+import functools
+import hashlib
+import json
+import os
+import pathlib
+import re
+import secrets
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import urllib.parse
+import urllib.request
+import webbrowser
+import zipfile
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+HOME = pathlib.Path.home()
+DEFAULT_WORK = HOME / "portall-work"
+WORK_DIR = DEFAULT_WORK
+QHEN_DIR = WORK_DIR / "Q-HEN"
+CACHE_DIR = WORK_DIR / "offline-cache"
+APK_DIR = WORK_DIR / "apks"
+META_FILE = WORK_DIR / "apk_meta.json"
+DECRYPTED_ZIP = QHEN_DIR / "PS_Portal_remote_player_8.0.0.zip"
+SESSION_TOKEN = secrets.token_hex(16)
+
+MIN_DISK_GB = 10
+PORTAL_USABLE_MB = 6300
+INSTALL_EXPANSION = 2.2
+BLOCKED_MODELS = ("CFI-Y2100", "CFI-Y2105", "CFIJ-18100")
+AP_SSID = "PortALL"
+MITMPROXY_VERSION = "12.3.1"
+MITMPROXY_TAR_URL = (
+    f"https://downloads.mitmproxy.org/{MITMPROXY_VERSION}/"
+    f"mitmproxy-{MITMPROXY_VERSION}-linux-x86_64.tar.gz"
+)
+QHEN_RELEASE_BASE = "https://github.com/TheOfficialFloW/Q-HEN/releases/latest/download"
+GSI_EXTENSIONS = (".zip", ".img", ".xz")
+PUP_800_URL = (
+    "http://dwc.dl.playstation.net/dwc/prod/M1zrjgm2VFNiAdesQ9RJWXY5ILZkhE0o/"
+    "package/2026_1116/3443b923502bd29b5ab564c8e9b5e6772120933fd413b3c9bf1e599e8fce03bd/"
+    "PS_Portal_remote_player_8.0.0.pup"
+)
+
+# Flip "tested" to True as each mode/tool is verified end-to-end on real hardware.
+MODE_META = {
+    "safe_update_600": {
+        "title": "Safe Update to 6.0.0",
+        "estimate": "~5–10 min",
+        "risk": "Online Proxy • Caps Sony Updates at 6.0.0",
+        "tested": False,
+    },
+    "temp_root": {
+        "title": "Temporary Root",
+        "estimate": "~3–5 min",
+        "risk": "Zero Brick Risk • Reverts on Reboot",
+        "tested": True,
+    },
+    "unlock": {
+        "title": "Permanent Unlock",
+        "estimate": "~15–25 min",
+        "risk": "Permanent Bootloader Unlock",
+        "tested": False,
+    },
+    "usb_apps": {
+        "title": "Install Apps",
+        "estimate": "~1–2 min",
+        "risk": "Android 15 USB • Safe",
+        "tested": False,
+    },
+    "update": {
+        "title": "Update Android 15",
+        "estimate": "~3–8 min",
+        "risk": "Android 15 USB • Keeps Data",
+        "tested": False,
+    },
+    "stock": {
+        "title": "Revert to Stock Firmware",
+        "estimate": "~5–8 min",
+        "risk": "Android 15 USB • Wipes Data, Keeps Unlock Chain",
+        "tested": False,
+    },
+    "play_protect": {
+        "title": "Play Protect Certification",
+        "estimate": "~2–3 min",
+        "risk": "Android 15 USB • Safe",
+        "tested": False,
+    },
+    "extra_storage": {
+        "title": "Extra Storage",
+        "estimate": "~2–3 min",
+        "risk": "Android 15 USB fastbootd • +~2.5 GB",
+        "tested": False,
+    },
+}
+
+FREE_APP_CATALOG = [
+    {
+        "id": "peasyo",
+        "name": "PeaSyo",
+        "author": "Geocld",
+        "category": "PS4/PS5 Remote Play",
+        "desc": "Fast open-source PlayStation Remote Play client written in Rust.",
+        "est_mb": 18,
+        "source": "github",
+        "repo": "Geocld/PeaSyo-rs",
+        "url_home": "https://github.com/Geocld/PeaSyo-rs",
+        "match": "peasyo",
+        "prefer": ["arm64", "release"],
+        "avoid": ["debug"],
+    },
+    {
+        "id": "chiaki_ext",
+        "name": "Chiaki-ng Android Extended",
+        "author": "SalamiTheMan (community fork)",
+        "category": "PS4/PS5 Remote Play",
+        "desc": "Community Android fork of Chiaki-ng with APK releases (upstream chiaki-ng has no Android APK yet).",
+        "est_mb": 25,
+        "source": "github",
+        "repo": "SalamiTheMan/chiaki-ng-android-extended",
+        "url_home": "https://github.com/SalamiTheMan/chiaki-ng-android-extended",
+        "match": "chiaki",
+        "prefix": "ChiakiExt-",
+        "prefer": ["arm64", "extended", "release"],
+        "avoid": ["debug"],
+    },
+    {
+        "id": "ps5upload",
+        "name": "PS5Upload",
+        "author": "phantomptr",
+        "category": "Jailbroken PS5 + Remote Play",
+        "desc": "All-in-one jailbroken PS5 companion with built-in Remote Play (no PSN required).",
+        "est_mb": 22,
+        "source": "github",
+        "repo": "phantomptr/ps5upload",
+        "url_home": "https://github.com/phantomptr/ps5upload",
+        "match": "ps5upload",
+        "prefer": ["android.apk", "arm64"],
+        "avoid": ["armv7", "debug"],
+    },
+    {
+        "id": "moonlight",
+        "name": "Moonlight",
+        "author": "Moonlight Stream",
+        "category": "PC Streaming",
+        "desc": "Open-source PC streaming client for Sunshine / GameStream.",
+        "est_mb": 10,
+        "source": "github",
+        "repo": "moonlight-stream/moonlight-android",
+        "url_home": "https://github.com/moonlight-stream/moonlight-android",
+        "match": "moonlight",
+        "prefix": "Moonlight-",
+        "prefer": ["nonroot"],
+        "avoid": ["root-release"],
+    },
+    {
+        "id": "artemis",
+        "name": "Artemis",
+        "author": "ClassicOldSong",
+        "category": "PC Streaming",
+        "desc": "Enhanced Moonlight fork with Apollo virtual display & touchpad tweaks.",
+        "est_mb": 12,
+        "source": "github",
+        "repo": "ClassicOldSong/moonlight-android",
+        "url_home": "https://github.com/ClassicOldSong/moonlight-android",
+        "match": "artemis",
+        "prefix": "Artemis-",
+        "prefer": ["nonroot", "arm64", "release"],
+        "avoid": ["debug", "root-release"],
+    },
+    {
+        "id": "better_xcloud",
+        "name": "Better xCloud",
+        "author": "redphx",
+        "category": "Xbox Streaming",
+        "desc": "Open-source Xbox Cloud Gaming and Xbox Remote Play Android app.",
+        "est_mb": 8,
+        "source": "github",
+        "repo": "redphx/better-xcloud-android",
+        "url_home": "https://github.com/redphx/better-xcloud-android",
+        "match": "betterxc",
+        "prefer": ["betterxc"],
+        "avoid": ["debug"],
+    },
+    {
+        "id": "fdroid",
+        "name": "F-Droid",
+        "author": "F-Droid Project",
+        "category": "Free App Store",
+        "desc": "Open-source Android app store for browsers, launchers, and emulators.",
+        "est_mb": 11,
+        "source": "direct",
+        "url": "https://f-droid.org/F-Droid.apk",
+        "url_home": "https://f-droid.org/",
+        "filename": "F-Droid.apk",
+        "match": "f-droid",
+    },
+    {
+        "id": "obtainium",
+        "name": "Obtainium",
+        "author": "ImranR98",
+        "category": "App Updater",
+        "desc": "Updates GitHub/FOSS apps directly from their official release pages.",
+        "est_mb": 24,
+        "source": "github",
+        "repo": "ImranR98/Obtainium",
+        "url_home": "https://github.com/ImranR98/Obtainium",
+        "match": "obtainium",
+        "prefix": "Obtainium-",
+        "prefer": ["arm64-v8a", "app-release"],
+        "avoid": ["fdroid", "x86", "armeabi"],
+    },
+    {
+        "id": "portal_launcher",
+        "name": "Portal Launcher",
+        "author": "kyozxx",
+        "category": "Portal Home Screen",
+        "desc": "Lightweight (~100 KB) controller-first Android home screen built for Q-HEN PlayStation Portals.",
+        "est_mb": 0.1,
+        "source": "github",
+        "repo": "kyozxx/Portal-Launcher",
+        "url_home": "https://github.com/kyozxx/Portal-Launcher",
+        "match": "portal-launcher",
+        "prefer": ["portal-launcher"],
+        "avoid": ["quiet-pad", "debug"],
+    },
+]
+CATALOG_BY_ID = {app["id"]: app for app in FREE_APP_CATALOG}
+
+CORE_CREDITS = [
+    {"name": "Q-HEN (Android 15 Unlock & Tools)", "author": "TheOfficialFloW", "url": "https://github.com/TheOfficialFloW/Q-HEN"},
+    {"name": "Mesa Turnip Adreno 610 Driver (Emulators)", "author": "TheOfficialFloW", "url": "https://github.com/TheOfficialFloW/mesa/releases/latest"},
+    {"name": "qLiteOut (Original Temp Root Research)", "author": "sy1ens & redmoneydash", "url": "https://codeberg.org/Sy1ens/qLiteOut"},
+    {"name": "psportal-6.0.0-root (6.0.0–7.3.0 Exploit)", "author": "milh0usec", "url": "https://github.com/milh0usec/psportal-6.0.0-root"},
+]
+
+PORTAL_LOCKED_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PortALL — Connected</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+         background: #0f172a; color: #eef2f6; font-family: system-ui, -apple-system, sans-serif; padding: 24px; }
+  .box { max-width: 560px; background: #1b263b; border: 2px solid rgba(146, 210, 170, 0.55);
+         border-radius: 16px; padding: 28px; text-align: center; }
+  h1 { margin: 0 0 12px; font-size: 1.75rem; color: #bfe8cd; }
+  p { margin: 8px 0; font-size: 1.05rem; line-height: 1.5; color: #cbd5e1; }
+  .warn { margin-top: 16px; padding: 12px; border-radius: 10px; background: rgba(251, 191, 36, 0.12);
+          border: 1px solid rgba(217, 155, 45, 0.45); color: #f6d58c; font-size: 0.95rem; }
+</style>
+</head>
+<body>
+  <div class="box">
+    <h1>Connected to PortALL</h1>
+    <p><strong>Hands off the Portal &mdash; watch your PC screen to continue.</strong></p>
+    <p>PortALL is now communicating with your Portal in the background.</p>
+    <div class="warn">Do NOT power off until PortALL tells you it is safe.</div>
+  </div>
+</body>
+</html>
+"""
+
+PORTAL_INJECT_SCRIPT = r"""<script>
+(function(){
+  var LOCK_KEY = "portall_shell_ok_v1";
+  var locked = false;
+  function showLockedScreen() {
+    if (locked) return;
+    locked = true;
+    try { sessionStorage.setItem(LOCK_KEY, "1"); } catch (e) {}
+    try { window.close = function() {}; } catch (e) {}
+    var apply = function() {
+      document.title = "PortALL — Connected";
+      document.body.style.cssText = "margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#eef2f6;font-family:system-ui,sans-serif;padding:24px;";
+      document.body.innerHTML =
+        '<div style="max-width:560px;background:#1b263b;border:2px solid rgba(146,210,170,0.55);border-radius:16px;padding:28px;text-align:center;">' +
+        '<h1 style="margin:0 0 12px;font-size:1.75rem;color:#bfe8cd;">Connected to PortALL</h1>' +
+        '<p style="margin:8px 0;font-size:1.05rem;line-height:1.5;color:#cbd5e1;"><strong>Hands off the Portal &mdash; watch your PC screen to continue.</strong></p>' +
+        '<p style="margin:8px 0;font-size:1rem;color:#cbd5e1;">PortALL is working with your Portal in the background.</p>' +
+        '<div style="margin-top:16px;padding:12px;border-radius:10px;background:rgba(251,191,36,0.12);border:1px solid rgba(217,155,45,0.45);color:#f6d58c;font-size:0.95rem;">Keep hands off until PortALL tells you it is safe to proceed or power off.</div>' +
+        '</div>';
+    };
+    if (document.body) apply();
+    else document.addEventListener("DOMContentLoaded", apply);
+  }
+  function checkPayload(val) {
+    try {
+      if (typeof val === "string" && val.indexOf("SHELL_OK") !== -1) {
+        setTimeout(showLockedScreen, 450);
+      }
+    } catch (e) {}
+  }
+  try {
+    if (sessionStorage.getItem(LOCK_KEY) === "1") {
+      showLockedScreen();
+      return;
+    }
+  } catch (e) {}
+  if (window.fetch) {
+    var origFetch = window.fetch;
+    window.fetch = function(input, init) {
+      try {
+        checkPayload(typeof input === "string" ? input : (input && input.url));
+        if (init && init.body) checkPayload(String(init.body));
+      } catch (e) {}
+      return origFetch.apply(this, arguments);
+    };
+  }
+  if (window.XMLHttpRequest) {
+    var origOpen = XMLHttpRequest.prototype.open;
+    var origSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function(m, url) {
+      try { checkPayload(String(url || "")); } catch (e) {}
+      return origOpen.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.send = function(body) {
+      try { if (body) checkPayload(String(body)); } catch (e) {}
+      return origSend.apply(this, arguments);
+    };
+  }
+})();
+</script>"""
+
+
+def set_work_dir(path_str):
+    global WORK_DIR, QHEN_DIR, CACHE_DIR, APK_DIR, META_FILE, DECRYPTED_ZIP
+    WORK_DIR = pathlib.Path(path_str).expanduser().resolve()
+    QHEN_DIR = WORK_DIR / "Q-HEN"
+    CACHE_DIR = WORK_DIR / "offline-cache"
+    APK_DIR = WORK_DIR / "apks"
+    META_FILE = WORK_DIR / "apk_meta.json"
+    DECRYPTED_ZIP = QHEN_DIR / "PS_Portal_remote_player_8.0.0.zip"
+
+
+def resolve_qhen_bin(name):
+    """Support both new upstream build/ paths (ee3b3bf+) and legacy paths."""
+    candidates = {
+        "qhen_serve": [QHEN_DIR / "build/host/qhen_serve", QHEN_DIR / "host/qhen_serve/qhen_serve"],
+        "qhen_ota_build": [QHEN_DIR / "build/host/qhen_ota_build", QHEN_DIR / "host/qhen_ota_build/qhen_ota_build"],
+        "qhen_pup_decrypt": [QHEN_DIR / "build/android/qhen_pup_decrypt", QHEN_DIR / "android/qhen_pup_decrypt/qhen_pup_decrypt"],
+        "qhen_unlock": [QHEN_DIR / "build/android/qhen_unlock", QHEN_DIR / "android/qhen_unlock/qhen_unlock"],
+    }.get(name, [])
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
+def load_apk_meta():
+    if META_FILE.is_file():
+        try:
+            return json.loads(META_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+def save_apk_meta_entry(app_id, size_mb, tag=None):
+    WORK_DIR.mkdir(parents=True, exist_ok=True)
+    meta = load_apk_meta()
+    prev = meta.get(app_id, {})
+    final_tag = tag if tag else prev.get("tag", "")
+    meta[app_id] = {
+        "mb": round(float(size_mb), 1),
+        "tag": final_tag,
+        "updated": time.strftime("%Y-%m-%d"),
+    }
+    META_FILE.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+
+def apk_sizes_are_stale():
+    meta = load_apk_meta()
+    today = time.strftime("%Y-%m-%d")
+    for app in FREE_APP_CATALOG:
+        entry = meta.get(app["id"])
+        if not entry or entry.get("updated") != today or entry.get("mb") is None:
+            return True
+    return False
+
+
+def check_mitmproxy_emudhra():
+    mitm_bin = shutil.which("mitmdump") or ("/usr/bin/mitmdump" if os.path.exists("/usr/bin/mitmdump") else None)
+    if not mitm_bin:
+        return False
+    try:
+        # Note: mitmdump 12.3.1 prints full help and exits with code 1 on --help.
+        res = subprocess.run(
+            [mitm_bin, "--help"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        return "--emudhra" in (res.stdout or "")
+    except Exception:
+        return False
+
+
+def has_host_bin(name):
+    return bool(shutil.which(name) or os.path.exists(f"/usr/sbin/{name}") or os.path.exists(f"/sbin/{name}"))
+
+
+def find_modern_cargo(min_ver=(1, 85)):
+    """Return a cargo path whose rustc meets min_ver (Q-HEN uses edition 2024 / resolver 3 -> rustc 1.85+)."""
+    candidates = []
+    rustup_cargo = HOME / ".cargo/bin/cargo"
+    if rustup_cargo.is_file():
+        candidates.append(str(rustup_cargo))
+    sys_cargo = shutil.which("cargo")
+    if sys_cargo and sys_cargo not in candidates:
+        candidates.append(sys_cargo)
+    for cpath in candidates:
+        cdir = pathlib.Path(cpath).parent
+        rustc_bin = str(cdir / "rustc") if (cdir / "rustc").is_file() else (shutil.which("rustc") or "")
+        if not rustc_bin:
+            continue
+        try:
+            res = subprocess.run([rustc_bin, "--version"], capture_output=True, text=True, timeout=5)
+            m = re.search(r"rustc\s+(\d+)\.(\d+)", res.stdout or "")
+            if m and (int(m.group(1)), int(m.group(2))) >= min_ver:
+                return cpath
+        except Exception:
+            continue
+    return None
+
+
+def find_cached_files():
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    APK_DIR.mkdir(parents=True, exist_ok=True)
+    pup = CACHE_DIR / "PS_Portal_remote_player_8.0.0.pup"
+    gsi = next(
+        (
+            p for p in sorted(CACHE_DIR.iterdir())
+            if p.is_file()
+            and not p.name.endswith(".part")
+            and not p.name.lower().endswith(".pup")
+            and p.suffix.lower() in GSI_EXTENSIONS
+        ),
+        None,
+    )
+    apk_paths = sorted(p for p in APK_DIR.iterdir() if p.is_file() and p.suffix.lower() == ".apk")
+    apks = [p.name for p in apk_paths]
+    apk_sizes = {p.name: round(p.stat().st_size / (1024 * 1024), 1) for p in apk_paths}
+    saved_meta = load_apk_meta()
+
+    catalog_status = []
+    for app in FREE_APP_CATALOG:
+        matched = next(
+            (name for name in reversed(apks) if app["match"] in name.lower()),
+            None,
+        )
+        disk_mb = apk_sizes.get(matched) if matched else None
+        meta_entry = saved_meta.get(app["id"], {})
+        known_mb = disk_mb if disk_mb is not None else meta_entry.get("mb")
+        catalog_status.append({
+            **app,
+            "cached_file": matched,
+            "known_mb": known_mb,
+            "size_exact": known_mb is not None,
+            "release_tag": meta_entry.get("tag", ""),
+        })
+    return {
+        "pup": pup if pup.is_file() else None,
+        "gsi": gsi,
+        "apks": apks,
+        "apk_sizes": apk_sizes,
+        "catalog": catalog_status,
+    }
+
+
+def check_preflight():
+    files = find_cached_files()
+    qserve_bin = resolve_qhen_bin("qhen_serve")
+    ota_bin = resolve_qhen_bin("qhen_ota_build")
+    exploit_dir = QHEN_DIR / "psportal-6.0.0-root"
+
+    offline_patched = False
+    offline_airgapped = False
+    if qserve_bin:
+        try:
+            qbytes = qserve_bin.read_bytes()
+            offline_patched = b"QHEN_OFFLINE" in qbytes
+            offline_airgapped = offline_patched and (b"Offline blocked upstream" in qbytes)
+        except OSError:
+            pass
+
+    iw_bin = shutil.which("iw") or ("/usr/sbin/iw" if os.path.exists("/usr/sbin/iw") else None)
+    ap_capable = None
+    if iw_bin:
+        try:
+            out = subprocess.check_output([iw_bin, "list"], stderr=subprocess.DEVNULL, text=True, timeout=5)
+            ap_capable = "* AP" in out
+        except Exception:
+            ap_capable = None
+
+    disk_gb = round(shutil.disk_usage(WORK_DIR if WORK_DIR.exists() else HOME).free / (1024 ** 3), 1)
+    zip_ok = DECRYPTED_ZIP.is_file() and zipfile.is_zipfile(DECRYPTED_ZIP)
+    mitmproxy_ok = check_mitmproxy_emudhra()
+    e2fsprogs_ok = has_host_bin("resize2fs") and has_host_bin("e2fsck") and has_host_bin("debugfs")
+
+    return {
+        "work_dir": str(WORK_DIR),
+        "apk_dir": str(APK_DIR),
+        "qhen_dir": QHEN_DIR.is_dir(),
+        "qhen_serve": bool(qserve_bin),
+        "qhen_layout": "build/" if (qserve_bin and "/build/" in str(qserve_bin)) else ("legacy" if qserve_bin else "none"),
+        "offline_patched": offline_patched,
+        "offline_airgapped": offline_airgapped,
+        "ota_build": bool(ota_bin),
+        "exploit_repo": exploit_dir.is_dir(),
+        "adb_installed": bool(shutil.which("adb")),
+        "fastboot_installed": bool(shutil.which("fastboot")),
+        "mitmproxy_ok": mitmproxy_ok,
+        "e2fsprogs_ok": e2fsprogs_ok,
+        "docker_installed": bool(shutil.which("docker")),
+        "ap_capable": ap_capable,
+        "disk_free_gb": disk_gb,
+        "min_disk_gb": MIN_DISK_GB,
+        "pup_cached": bool(files["pup"]),
+        "gsi_cached": files["gsi"].name if files["gsi"] else None,
+        "decrypted_zip": zip_ok,
+        "apks": files["apks"],
+        "apk_sizes": files["apk_sizes"],
+        "catalog": files["catalog"],
+        "sizes_stale": apk_sizes_are_stale(),
+        "core_credits": CORE_CREDITS,
+        "mode_meta": MODE_META,
+        "portal_usable_mb": PORTAL_USABLE_MB,
+        "install_expansion": INSTALL_EXPANSION,
+    }
+
+
+def apply_offline_patch_to_qhen(qhen_dir):
+    ap_path = qhen_dir / "host/qhen_serve/src/ap.rs"
+    ap = ap_path.read_text(encoding="utf-8")
+    ap_changed = False
+    if "address=/#/198.51.100.1" not in ap:
+        old_ap = (
+            '    for server in upstream_dns {\n'
+            '        let _ = writeln!(out, "server={server}");\n'
+            '    }'
+        )
+        new_ap = (
+            '    if std::env::var_os("QHEN_OFFLINE").is_some() {\n'
+            '        out.push_str("address=/#/198.51.100.1\\n");\n'
+            '    } else {\n'
+            '        for server in upstream_dns {\n'
+            '            let _ = writeln!(out, "server={server}");\n'
+            '        }\n'
+            '    }'
+        )
+        if old_ap not in ap:
+            raise RuntimeError("Upstream ap.rs changed — offline DNS block not found.")
+        ap = ap.replace(old_ap, new_ap, 1)
+        ap_changed = True
+
+    if "QHEN_OFFLINE_AIRGAP" not in ap:
+        old_fw = (
+            'pub fn build_firewall_rules(iface: &str, port: u16) -> Vec<IptablesRule> {\n'
+            '    let ins = |chain, spec: String| IptablesRule::new("filter", true, chain, &spec);\n'
+            '    let nat = |chain, spec: String| IptablesRule::new("nat", false, chain, &spec);\n'
+            '    vec![\n'
+            '        ins("INPUT", format!("-i {iface} -p udp --dport 67 -j ACCEPT")),\n'
+            '        ins("INPUT", format!("-i {iface} -p udp --dport 53 -j ACCEPT")),\n'
+            '        ins("INPUT", format!("-i {iface} -p tcp --dport 53 -j ACCEPT")),\n'
+            '        ins(\n'
+            '            "INPUT",\n'
+            '            format!("-i {iface} -p tcp --dport {port} -j ACCEPT"),\n'
+            '        ),\n'
+            '        ins("INPUT", format!("-i {iface} -p icmp -j ACCEPT")),\n'
+            '        ins("OUTPUT", format!("-o {iface} -j ACCEPT")),\n'
+            '        ins("FORWARD", format!("-i {iface} -j ACCEPT")),\n'
+            '        ins(\n'
+            '            "FORWARD",\n'
+            '            format!("-o {iface} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"),\n'
+            '        ),\n'
+            '        nat(\n'
+            '            "POSTROUTING",\n'
+            '            format!("-s {AP_SUBNET_CIDR} ! -o {iface} -j MASQUERADE"),\n'
+            '        ),\n'
+            '        // Inserted after FORWARD ACCEPT so it sits at position 1, blocking QUIC UDP/443.\n'
+            '        ins(\n'
+            '            "FORWARD",\n'
+            '            format!("-i {iface} -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable"),\n'
+            '        ),\n'
+            '        nat(\n'
+            '            "PREROUTING",\n'
+            '            format!("-i {iface} -p tcp --dport 80 -j REDIRECT --to-port {port}"),\n'
+            '        ),\n'
+            '        nat(\n'
+            '            "PREROUTING",\n'
+            '            format!("-i {iface} -p tcp --dport 443 -j REDIRECT --to-port {port}"),\n'
+            '        ),\n'
+            '    ]\n'
+            '}'
+        )
+        new_fw = (
+            'pub fn build_firewall_rules(iface: &str, port: u16) -> Vec<IptablesRule> {\n'
+            '    let ins = |chain, spec: String| IptablesRule::new("filter", true, chain, &spec);\n'
+            '    let nat = |chain, spec: String| IptablesRule::new("nat", false, chain, &spec);\n'
+            '    let mut rules = vec![\n'
+            '        ins("INPUT", format!("-i {iface} -p udp --dport 67 -j ACCEPT")),\n'
+            '        ins("INPUT", format!("-i {iface} -p udp --dport 53 -j ACCEPT")),\n'
+            '        ins("INPUT", format!("-i {iface} -p tcp --dport 53 -j ACCEPT")),\n'
+            '        ins(\n'
+            '            "INPUT",\n'
+            '            format!("-i {iface} -p tcp --dport {port} -j ACCEPT"),\n'
+            '        ),\n'
+            '        ins("INPUT", format!("-i {iface} -p icmp -j ACCEPT")),\n'
+            '        ins("OUTPUT", format!("-o {iface} -j ACCEPT")),\n'
+            '    ];\n'
+            '    // QHEN_OFFLINE_AIRGAP: drop all forwarded traffic in offline mode so Portal cannot reach other host NICs.\n'
+            '    if std::env::var_os("QHEN_OFFLINE").is_some() {\n'
+            '        rules.extend([\n'
+            '            ins("FORWARD", format!("-i {iface} -j DROP")),\n'
+            '            ins("FORWARD", format!("-o {iface} -j DROP")),\n'
+            '        ]);\n'
+            '    } else {\n'
+            '        rules.extend([\n'
+            '            ins("FORWARD", format!("-i {iface} -j ACCEPT")),\n'
+            '            ins(\n'
+            '                "FORWARD",\n'
+            '                format!("-o {iface} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"),\n'
+            '            ),\n'
+            '            nat(\n'
+            '                "POSTROUTING",\n'
+            '                format!("-s {AP_SUBNET_CIDR} ! -o {iface} -j MASQUERADE"),\n'
+            '            ),\n'
+            '            // Inserted after FORWARD ACCEPT so it sits at position 1, blocking QUIC UDP/443.\n'
+            '            ins(\n'
+            '                "FORWARD",\n'
+            '                format!("-i {iface} -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable"),\n'
+            '            ),\n'
+            '        ]);\n'
+            '    }\n'
+            '    rules.extend([\n'
+            '        nat(\n'
+            '            "PREROUTING",\n'
+            '            format!("-i {iface} -p tcp --dport 80 -j REDIRECT --to-port {port}"),\n'
+            '        ),\n'
+            '        nat(\n'
+            '            "PREROUTING",\n'
+            '            format!("-i {iface} -p tcp --dport 443 -j REDIRECT --to-port {port}"),\n'
+            '        ),\n'
+            '    ]);\n'
+            '    rules\n'
+            '}'
+        )
+        if old_fw not in ap:
+            raise RuntimeError("Upstream ap.rs changed — build_firewall_rules block not found.")
+        ap = ap.replace(old_fw, new_fw, 1)
+        ap_changed = True
+
+    if "QHEN_OFFLINE_NO_FORWARD" not in ap:
+        old_cfg = (
+            '    pub fn configure_firewall(&mut self, iface: &str, port: u16) -> Result<()> {\n'
+            '        if fs::read_to_string(IP_FORWARD_PATH).is_ok_and(|val| val.trim() == "0") {\n'
+            '            self.restore_ip_forward_zero = true;\n'
+            '        }\n'
+            '        run_cmd_checked("sysctl", &["-qw", "net.ipv4.ip_forward=1"])?;'
+        )
+        new_cfg = (
+            '    pub fn configure_firewall(&mut self, iface: &str, port: u16) -> Result<()> {\n'
+            '        // QHEN_OFFLINE_NO_FORWARD: never enable IPv4 forwarding in offline mode.\n'
+            '        if std::env::var_os("QHEN_OFFLINE").is_none() {\n'
+            '            if fs::read_to_string(IP_FORWARD_PATH).is_ok_and(|val| val.trim() == "0") {\n'
+            '                self.restore_ip_forward_zero = true;\n'
+            '            }\n'
+            '            run_cmd_checked("sysctl", &["-qw", "net.ipv4.ip_forward=1"])?;\n'
+            '        }'
+        )
+        if old_cfg not in ap:
+            raise RuntimeError("Upstream ap.rs changed — configure_firewall block not found.")
+        ap = ap.replace(old_cfg, new_cfg, 1)
+        ap_changed = True
+
+    if ap_changed:
+        ap_path.write_text(ap, encoding="utf-8")
+
+    mitm_path = qhen_dir / "host/qhen_serve/src/mitm.rs"
+    mitm = mitm_path.read_text(encoding="utf-8")
+    mitm_changed = False
+    if "QHEN_OFFLINE" not in mitm:
+        replacements = [
+            (
+                '    for host in all_pup_guard_hosts() {\n'
+                '        if !hosts.contains(&host) {\n'
+                '            hosts.push(host);\n'
+                '        }\n'
+                '    }\n'
+                '    hosts',
+                '    for host in all_pup_guard_hosts() {\n'
+                '        if !hosts.contains(&host) {\n'
+                '            hosts.push(host);\n'
+                '        }\n'
+                '    }\n'
+                '    if std::env::var_os("QHEN_OFFLINE").is_some() {\n'
+                '        for host in ["gstatic.com", "google.com", "connectivitycheck.android.com", "playstation.net"] {\n'
+                '            if !hosts.contains(&host) {\n'
+                '                hosts.push(host);\n'
+                '            }\n'
+                '        }\n'
+                '    }\n'
+                '    hosts',
+            ),
+            (
+                'import re\nimport threading',
+                'import os\nimport re\nimport threading',
+            ),
+            (
+                'INTERNAL_PREFIXES = ("/_report",)',
+                'INTERNAL_PREFIXES = ("/_report",)\nOFFLINE_MODE = bool(os.environ.get("QHEN_OFFLINE"))',
+            ),
+            (
+                '        if ALLOW_HOSTS_RE.match(host_port) or (sni and ALLOW_HOSTS_RE.match(sni)):\n'
+                '            return\n'
+                '        self.seen_passthrough.add(server.id)',
+                '        if ALLOW_HOSTS_RE.match(host_port) or (sni and ALLOW_HOSTS_RE.match(sni)):\n'
+                '            return\n'
+                '        if OFFLINE_MODE:\n'
+                '            data.layer = _DropLayer(data.context)\n'
+                '            if server.id not in self.seen_passthrough:\n'
+                '                self.seen_passthrough.add(server.id)\n'
+                '                target = _format_tls_target(server.address, sni)\n'
+                '                if target:\n'
+                '                    _notify_async("/__req", f"Offline drop TLS: {{target}}")\n'
+                '            return\n'
+                '        self.seen_passthrough.add(server.id)',
+            ),
+            (
+                '        if pretty_host == SIGNIN_HOST or raw_host == SIGNIN_HOST:\n'
+                '            flow.response = http.Response.make(',
+                '        req_path = flow.request.path.split("?", 1)[0].split("#", 1)[0].lower()\n'
+                '        if OFFLINE_MODE and (pretty_host == SIGNIN_HOST or raw_host == SIGNIN_HOST):\n'
+                '            if req_path.startswith(INTERNAL_PREFIXES) or req_path.endswith((".js", ".mjs", ".wasm", ".json", ".css", ".bin", ".so", ".png", ".webp", ".svg", ".ico", ".txt")) or (flow.request.method in ("GET", "HEAD") and (req_path == "/" or req_path.startswith("/api/authz/v3/oauth/authorize"))):\n'
+                '                return\n'
+                '        if pretty_host == SIGNIN_HOST or raw_host == SIGNIN_HOST:\n'
+                '            flow.response = http.Response.make(',
+            ),
+            (
+                '        path = flow.request.path.split("?", 1)[0].split("#", 1)[0]\n'
+                '        lower_path = path.lower()\n'
+                '        if lower_path.endswith("/info.json"):',
+                '        path = flow.request.path.split("?", 1)[0].split("#", 1)[0]\n'
+                '        lower_path = path.lower()\n'
+                '        if OFFLINE_MODE:\n'
+                '            if lower_path.startswith(INTERNAL_PREFIXES):\n'
+                '                return\n'
+                '            if (pretty_host == "playstation.com" or pretty_host.endswith(".playstation.com")) and flow.request.method in ("GET", "HEAD"):\n'
+                '                return\n'
+                '            if lower_path.endswith(("/info.json", ".pup")):\n'
+                '                flow.response = http.Response.make(404, b"", {{"Content-Length": "0"}})\n'
+                '                _notify_async("/__req", f"Offline 404: {{flow.request.method}} {{flow.request.pretty_url}}")\n'
+                '                return\n'
+                '            flow.response = http.Response.make(204, b"", {{"Content-Length": "0"}})\n'
+                '            _notify_async("/__req", f"Offline 204: {{flow.request.method}} {{flow.request.pretty_url}}")\n'
+                '            return\n'
+                '        if lower_path.endswith("/info.json"):',
+            ),
+        ]
+        for old, new in replacements:
+            if old not in mitm:
+                raise RuntimeError(f"Upstream mitm.rs changed — expected block not found: {old[:40]}")
+            mitm = mitm.replace(old, new, 1)
+        mitm_changed = True
+
+    if "Offline blocked upstream" not in mitm:
+        old_disc = (
+            '    def server_disconnected(self, data) -> None:\n'
+            '        self.seen_passthrough.discard(data.server.id)'
+        )
+        new_disc = (
+            '    def server_connect(self, data) -> None:\n'
+            '        if OFFLINE_MODE and data.server.address:\n'
+            '            host, port = data.server.address[0], data.server.address[1]\n'
+            '            if not (host == "127.0.0.1" and port == {local_port}):\n'
+            '                data.server.error = f"Blocked upstream connection in offline mode: {{host}}:{{port}}"\n'
+            '                _notify_async("/__req", f"Offline blocked upstream: {{host}}:{{port}}")\n'
+            '\n'
+            '    def server_disconnected(self, data) -> None:\n'
+            '        self.seen_passthrough.discard(data.server.id)'
+        )
+        if old_disc not in mitm:
+            raise RuntimeError("Upstream mitm.rs changed — server_disconnected block not found.")
+        mitm = mitm.replace(old_disc, new_disc, 1)
+        mitm_changed = True
+
+    if mitm_changed:
+        mitm_path.write_text(mitm, encoding="utf-8")
+
+
+def pick_best_apk_asset(assets, prefer=None, avoid=None):
+    apks = [a for a in assets if a.get("name", "").lower().endswith(".apk")]
+    if not apks:
+        return None
+    prefer = [p.lower() for p in (prefer or [])]
+    avoid = [a.lower() for a in (avoid or [])]
+
+    def score(asset):
+        name = asset.get("name", "").lower()
+        s = 0
+        for idx, kw in enumerate(prefer):
+            if kw in name:
+                s += (len(prefer) - idx) * 10
+        for kw in avoid:
+            if kw in name:
+                s -= 25
+        return s
+
+    return max(apks, key=score)
+
+
+def fetch_github_apk_info(app):
+    repo = app["repo"]
+    for endpoint in (
+        f"https://api.github.com/repos/{repo}/releases/latest",
+        f"https://api.github.com/repos/{repo}/releases?per_page=8",
+    ):
+        try:
+            req = urllib.request.Request(endpoint, headers={"User-Agent": "PortALL/1.2"})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                payload = json.load(resp)
+        except Exception:
+            continue
+        releases = payload if isinstance(payload, list) else [payload]
+        for rel in releases:
+            asset = pick_best_apk_asset(rel.get("assets", []), app.get("prefer"), app.get("avoid"))
+            if asset:
+                return asset, rel.get("tag_name", "")
+    return None, ""
+
+
+class QuietDirectoryHandler(SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):
+        return
+
+
+class PrepCancelled(Exception):
+    pass
+
+
+class UserCancelled(Exception):
+    pass
+
+
+class WizardEngine:
+    def __init__(self, no_sudo=False, iface=None):
+        self.no_sudo = no_sudo
+        self.iface = iface
+        self.lock = threading.Lock()
+        self.cancel_event = threading.Event()
+        self.prep_cancel_event = threading.Event()
+        self.unlock_event = threading.Event()
+        self.play_protect_event = threading.Event()
+        self.unlock_approved = False
+        self.qserve_proc = None
+        self._qserve_used_sudo = False
+        self.qserve_drain_thread = None
+        self.prep_proc = None
+        self.worker_thread = None
+        self.prep_thread = None
+        self.sizes_thread = None
+        self.sizes_busy = False
+        self.prep_busy = False
+        self.prep_tone = "info"
+        self.prep_msg = ""
+        self.reset_state()
+
+    def reset_state(self):
+        with self.lock:
+            self.status = "idle"
+            self.mode = None
+            self.started_at = None
+            self.ended_at = None
+            self.banner = {
+                "tone": "info",
+                "title": "Ready",
+                "message": "Select a mode or tool to begin.",
+            }
+            self.milestones = []
+            self.portal_ip = ""
+            self.proxy_addr = ""
+            self.use_proxy = False
+            self.adb_serial = ""
+            self.portal_free_mb = None
+            self.live_progress = ""
+            self.model = ""
+            self.vendor_device = ""
+            self.dry_run_ok = False
+            self.battery = ""
+            self.gsf_id = ""
+            self.extra_size_mb = None
+            self._prev_screen_timeout = ""
+            self.unlock_blocked = False
+            self.unlock_block_reasons = []
+            self.installed_pkgs = []
+            self.logs = []
+
+    def adb_cmd(self, *args):
+        if self.adb_serial:
+            return ["adb", "-s", self.adb_serial, *args]
+        return ["adb", *args]
+
+    def set_prep(self, busy, msg="", tone="info"):
+        with self.lock:
+            self.prep_busy = busy
+            self.prep_msg = msg
+            self.prep_tone = tone
+
+    def cancel_prep(self):
+        self.prep_cancel_event.set()
+        proc = self.prep_proc
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        self.set_prep(False, "Preparation cancelled cleanly.", "warn")
+
+    def log(self, msg, level="info"):
+        ts = time.strftime("%H:%M:%S")
+        with self.lock:
+            self.logs.append({"ts": ts, "level": level, "text": msg})
+            if len(self.logs) > 800:
+                self.logs = self.logs[-800:]
+
+    def set_banner(self, tone, title, message):
+        with self.lock:
+            self.banner = {"tone": tone, "title": title, "message": message}
+
+    def set_milestone(self, mid, state):
+        with self.lock:
+            for m in self.milestones:
+                if m["id"] == mid:
+                    m["state"] = state
+                    break
+
+    def fail_active_milestone(self):
+        with self.lock:
+            for m in self.milestones:
+                if m["state"] == "active":
+                    m["state"] = "error"
+
+    def snapshot(self, since=0):
+        with self.lock:
+            logs_slice = self.logs[since:] if since <= len(self.logs) else []
+            meta = MODE_META.get(self.mode, {})
+            if self.started_at:
+                end_ts = self.ended_at if self.ended_at is not None else time.time()
+                elapsed = max(0, int(end_ts - self.started_at))
+            else:
+                elapsed = 0
+            return {
+                "status": self.status,
+                "mode": self.mode,
+                "mode_title": meta.get("title", ""),
+                "mode_estimate": meta.get("estimate", ""),
+                "mode_risk": meta.get("risk", ""),
+                "mode_tested": meta.get("tested", False),
+                "elapsed_sec": elapsed,
+                "banner": self.banner,
+                "milestones": list(self.milestones),
+                "portal_ip": self.portal_ip,
+                "proxy_addr": self.proxy_addr,
+                "use_proxy": self.use_proxy,
+                "portal_free_mb": self.portal_free_mb,
+                "live_progress": self.live_progress,
+                "model": self.model,
+                "vendor_device": self.vendor_device,
+                "dry_run_ok": self.dry_run_ok,
+                "battery": self.battery,
+                "gsf_id": self.gsf_id,
+                "extra_size_mb": self.extra_size_mb,
+                "unlock_blocked": self.unlock_blocked,
+                "unlock_block_reasons": list(self.unlock_block_reasons),
+                "installed_pkgs": list(self.installed_pkgs),
+                "prep_busy": self.prep_busy,
+                "prep_msg": self.prep_msg,
+                "prep_tone": self.prep_tone,
+                "sizes_busy": self.sizes_busy,
+                "logs": logs_slice,
+                "log_next": len(self.logs),
+            }
+
+    def stop_qserve(self):
+        proc = self.qserve_proc
+        used_sudo = self._qserve_used_sudo
+        if proc and proc.poll() is None:
+            self.log("Stopping qhen_serve...", "warn")
+            sent = False
+            if not used_sudo or self.no_sudo:
+                try:
+                    proc.send_signal(signal.SIGINT)
+                    sent = True
+                except PermissionError:
+                    sent = False
+                except OSError:
+                    sent = True
+            if not sent and not self.no_sudo:
+                subprocess.run(
+                    ["sudo", "-n", "kill", "-INT", str(proc.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
+        if used_sudo and not self.no_sudo:
+            subprocess.run(
+                ["sudo", "-n", "pkill", "-INT", "-f", "qhen_serve"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        self.qserve_proc = None
+        self._qserve_used_sudo = False
+
+    def _cancel_banner_msg(self):
+        if self.mode == "safe_update_600":
+            if self.use_proxy:
+                return "Safe 6.0.0 update proxy stopped cleanly. Once your Portal is on 6.0.0, proceed to Temporary Root or Permanent Unlock."
+            return "Safe 6.0.0 update hotspot stopped cleanly. Once your Portal is on 6.0.0, proceed to Temporary Root or Permanent Unlock."
+        if self.mode in ("temp_root", "unlock"):
+            if self.use_proxy:
+                return "Q-HEN LAN proxy stopped cleanly. Clear the Portal proxy setting or power off the Portal."
+            return "Q-HEN hotspot stopped cleanly. If your home Wi-Fi is saved on the Portal, power off the Portal first before walking away."
+        return "Operation cancelled cleanly."
+
+    def stop_all(self):
+        self.cancel_event.set()
+        self.unlock_approved = False
+        self.unlock_event.set()
+        self.play_protect_event.set()
+        self.stop_qserve()
+        already_stopped = False
+        with self.lock:
+            already_stopped = (self.status == "stopped")
+            self.live_progress = ""
+            self.status = "stopped"
+            if self.started_at and self.ended_at is None:
+                self.ended_at = time.time()
+            self.banner = {
+                "tone": "warn",
+                "title": "Cancelled by User",
+                "message": self._cancel_banner_msg(),
+            }
+        if not already_stopped:
+            self.log("Session cancelled cleanly by user.", "warn")
+
+    def run_cmd(self, cmd, cwd=None, stream=True, check=True, quiet=False):
+        if not quiet:
+            self.log(f"$ {' '.join(str(c) for c in cmd)}", "cmd")
+        proc = subprocess.Popen(
+            [str(c) for c in cmd],
+            cwd=str(cwd) if cwd else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
+        )
+        out_lines = []
+        buf = bytearray()
+        assert proc.stdout is not None
+        fd = proc.stdout.fileno()
+        last_pct_milestone = -1
+
+        def handle_segment(seg_text, is_cr):
+            nonlocal last_pct_milestone
+            text = seg_text.strip()
+            if not text:
+                return
+            if not stream:
+                out_lines.append(text)
+                return
+            is_progress = is_cr or bool(re.search(r"(\[=*>*\s*\]|\b\d{1,3}(?:\.\d+)?%\s)", text))
+            if is_progress:
+                with self.lock:
+                    self.live_progress = text
+                m_pct = re.search(r"(\d{1,3})(?:\.\d+)?%", text)
+                if m_pct:
+                    pct = int(m_pct.group(1))
+                    milestone = (pct // 25) * 25
+                    if milestone > last_pct_milestone and milestone in (25, 50, 75, 100):
+                        last_pct_milestone = milestone
+                        self.log(text, "live")
+            else:
+                out_lines.append(text)
+                self.log(text, "live")
+
+        try:
+            while True:
+                if self.cancel_event.is_set():
+                    proc.terminate()
+                    raise UserCancelled()
+                rlist, _, _ = select.select([fd], [], [], 0.25)
+                if not rlist:
+                    if proc.poll() is not None:
+                        break
+                    continue
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                while True:
+                    idx_r = buf.find(b"\r")
+                    idx_n = buf.find(b"\n")
+                    if idx_r == -1 and idx_n == -1:
+                        break
+                    if idx_r != -1 and (idx_n == -1 or idx_r < idx_n):
+                        seg = bytes(buf[:idx_r]).decode("utf-8", errors="replace")
+                        del buf[:idx_r + 1]
+                        if buf.startswith(b"\n"):
+                            del buf[:1]
+                            handle_segment(seg, False)
+                        else:
+                            handle_segment(seg, True)
+                    else:
+                        seg = bytes(buf[:idx_n]).decode("utf-8", errors="replace")
+                        del buf[:idx_n + 1]
+                        handle_segment(seg, False)
+            if buf:
+                handle_segment(bytes(buf).decode("utf-8", errors="replace"), False)
+            rc = proc.wait()
+        finally:
+            with self.lock:
+                self.live_progress = ""
+            if proc.poll() is None:
+                proc.terminate()
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+
+        if self.cancel_event.is_set():
+            raise UserCancelled()
+        if check and rc != 0:
+            raise RuntimeError(f"Command failed (exit {rc}): {' '.join(str(c) for c in cmd)}")
+        return rc, "\n".join(out_lines)
+
+    def _run_prep_cmd(self, cmd, cwd=None, env=None, label=""):
+        if self.prep_cancel_event.is_set():
+            raise PrepCancelled()
+        if label:
+            self.set_prep(True, label, "info")
+        full_env = os.environ.copy()
+        if env:
+            full_env.update(env)
+        proc = subprocess.Popen(
+            [str(c) for c in cmd],
+            cwd=str(cwd) if cwd else None,
+            env=full_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+        )
+        self.prep_proc = proc
+        last_lines = []
+        try:
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                if self.prep_cancel_event.is_set():
+                    proc.terminate()
+                    raise PrepCancelled()
+                line = raw.strip()
+                if line:
+                    last_lines.append(line)
+                    if len(last_lines) > 6:
+                        last_lines = last_lines[-6:]
+                    if label:
+                        self.set_prep(True, f"{label} — {line[:80]}", "info")
+            rc = proc.wait()
+            if self.prep_cancel_event.is_set():
+                raise PrepCancelled()
+            if rc != 0:
+                tail = " | ".join(last_lines[-2:])
+                raise RuntimeError(f"{label or cmd[0]} failed (exit {rc}): {tail}")
+        finally:
+            self.prep_proc = None
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+
+    def _download_file(self, url, dest, label=None, check_prep_cancel=False, min_bytes=10_000):
+        dest = pathlib.Path(dest)
+        tmp = dest.with_suffix(dest.suffix + ".part")
+        req = urllib.request.Request(url, headers={"User-Agent": "PortALL/1.2"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp, tmp.open("wb") as out:
+                total = int(resp.headers.get("Content-Length", "0") or "0")
+                downloaded = 0
+                last_report = 0.0
+                while True:
+                    if check_prep_cancel and self.prep_cancel_event.is_set():
+                        raise PrepCancelled()
+                    if not check_prep_cancel and self.cancel_event.is_set():
+                        raise UserCancelled()
+                    chunk = resp.read(1024 * 128)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    downloaded += len(chunk)
+                    now = time.time()
+                    if label and (now - last_report) >= 0.35:
+                        last_report = now
+                        mb = downloaded / (1024 * 1024)
+                        if total > 0:
+                            tot_mb = total / (1024 * 1024)
+                            pct = int((downloaded * 100) / total)
+                            self.set_prep(True, f"Downloading {label}: {mb:.1f} / {tot_mb:.1f} MB ({pct}%)", "info")
+                        else:
+                            self.set_prep(True, f"Downloading {label}: {mb:.1f} MB", "info")
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
+
+        if tmp.stat().st_size < min_bytes:
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError(f"Downloaded file {dest.name} looks too small or corrupted.")
+        tmp.replace(dest)
+        return dest
+
+    def cache_catalog_app(self, app_id, force=False, report_prep=False):
+        if app_id not in CATALOG_BY_ID:
+            raise RuntimeError(f"Unknown app id: {app_id}")
+        app = CATALOG_BY_ID[app_id]
+        APK_DIR.mkdir(parents=True, exist_ok=True)
+
+        if not force:
+            files = find_cached_files()
+            existing = next((c["cached_file"] for c in files["catalog"] if c["id"] == app_id), None)
+            if existing:
+                p = APK_DIR / existing
+                save_apk_meta_entry(app_id, p.stat().st_size / (1024 * 1024))
+                self.log(f"Using cached {app['name']}: {existing}", "ok")
+                return p
+
+        if app["source"] == "direct":
+            dest = APK_DIR / app["filename"]
+            self.log(f"Downloading {app['name']} from official server...", "info")
+            self._download_file(app["url"], dest, label=app["name"] if report_prep else None, check_prep_cancel=report_prep)
+            save_apk_meta_entry(app_id, dest.stat().st_size / (1024 * 1024))
+            self.log(f"Cached {dest.name}", "ok")
+            return dest
+
+        repo = app["repo"]
+        if report_prep:
+            if self.prep_cancel_event.is_set():
+                raise PrepCancelled()
+            self.set_prep(True, f"Fetching official GitHub release for {app['name']} ({repo})...", "info")
+        self.log(f"Checking official GitHub releases for {app['name']} ({repo})...", "info")
+        asset, tag = fetch_github_apk_info(app)
+        if not asset:
+            raise RuntimeError(
+                f"No .apk release asset found for {app['name']} ({repo}). "
+                "Drop it manually into apks/ if needed."
+            )
+
+        raw_name = asset["name"]
+        prefix = app.get("prefix", "")
+        fname = raw_name if (not prefix or app["match"] in raw_name.lower()) else (prefix + raw_name)
+        dest = APK_DIR / fname
+        self.log(f"Downloading {fname} from GitHub Releases...", "info")
+        self._download_file(asset["browser_download_url"], dest, label=app["name"] if report_prep else None, check_prep_cancel=report_prep)
+        save_apk_meta_entry(app_id, dest.stat().st_size / (1024 * 1024), tag=tag)
+        self.log(f"Cached {dest.name} in {APK_DIR}", "ok")
+        return dest
+
+    def start_refresh_sizes_async(self, silent=False):
+        if silent:
+            with self.lock:
+                if self.sizes_busy:
+                    return
+                self.sizes_busy = True
+
+            def _silent_job():
+                try:
+                    for app in FREE_APP_CATALOG:
+                        if app["source"] == "direct":
+                            try:
+                                req = urllib.request.Request(app["url"], method="HEAD", headers={"User-Agent": "PortALL/1.2"})
+                                with urllib.request.urlopen(req, timeout=10) as resp:
+                                    cl = int(resp.headers.get("Content-Length", "0") or "0")
+                                    if cl > 0:
+                                        save_apk_meta_entry(app["id"], cl / (1024 * 1024))
+                            except Exception:
+                                pass
+                        else:
+                            asset, tag = fetch_github_apk_info(app)
+                            if asset and asset.get("size"):
+                                save_apk_meta_entry(app["id"], asset["size"] / (1024 * 1024), tag=tag)
+                finally:
+                    with self.lock:
+                        self.sizes_busy = False
+
+            self.sizes_thread = threading.Thread(target=_silent_job, daemon=True)
+            self.sizes_thread.start()
+            return
+
+        with self.lock:
+            if self.prep_busy:
+                raise RuntimeError("A task is already running. Click Cancel first.")
+            self.prep_cancel_event.clear()
+            self.prep_busy = True
+            self.prep_tone = "info"
+            self.prep_msg = "Checking latest APK sizes from GitHub Releases..."
+
+        def _job():
+            updated = 0
+            try:
+                for app in FREE_APP_CATALOG:
+                    if self.prep_cancel_event.is_set():
+                        raise PrepCancelled()
+                    self.set_prep(True, f"Checking live size for {app['name']}...", "info")
+                    if app["source"] == "direct":
+                        try:
+                            req = urllib.request.Request(app["url"], method="HEAD", headers={"User-Agent": "PortALL/1.2"})
+                            with urllib.request.urlopen(req, timeout=15) as resp:
+                                cl = int(resp.headers.get("Content-Length", "0") or "0")
+                                if cl > 0:
+                                    save_apk_meta_entry(app["id"], cl / (1024 * 1024))
+                                    updated += 1
+                        except Exception:
+                            pass
+                    else:
+                        asset, tag = fetch_github_apk_info(app)
+                        if asset and asset.get("size"):
+                            save_apk_meta_entry(app["id"], asset["size"] / (1024 * 1024), tag=tag)
+                            updated += 1
+                self.set_prep(False, f"Updated exact latest release sizes for {updated}/{len(FREE_APP_CATALOG)} apps.", "ok")
+            except PrepCancelled:
+                self.set_prep(False, "Size check cancelled.", "warn")
+            except Exception as exc:
+                self.set_prep(False, f"Size check failed: {exc}", "error")
+
+        self.prep_thread = threading.Thread(target=_job, daemon=True)
+        self.prep_thread.start()
+
+    def start_first_time_setup_async(self):
+        with self.lock:
+            if self.prep_busy:
+                raise RuntimeError("A setup/download task is already running. Click Cancel first.")
+            self.prep_cancel_event.clear()
+            self.prep_busy = True
+            self.prep_tone = "info"
+            self.prep_msg = "Starting first-time Linux setup..."
+
+        def _job():
+            try:
+                WORK_DIR.mkdir(parents=True, exist_ok=True)
+                CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                APK_DIR.mkdir(parents=True, exist_ok=True)
+
+                needed = []
+                for bin_name, pkg in [
+                    ("git", "git"),
+                    ("curl", "curl"),
+                    ("adb", "adb"),
+                    ("fastboot", "fastboot"),
+                    ("iw", "iw"),
+                    ("dnsmasq", "dnsmasq-base"),
+                    ("nmcli", "network-manager"),
+                    ("iptables", "iptables"),
+                    ("resize2fs", "e2fsprogs"),
+                    ("losetup", "util-linux"),
+                    ("cc", "build-essential"),
+                ]:
+                    if not has_host_bin(bin_name) and pkg not in needed:
+                        needed.append(pkg)
+
+                if needed:
+                    if self.no_sudo:
+                        raise RuntimeError(
+                            f"Missing Linux packages ({', '.join(needed)}). Restart without --no-sudo to auto-install them."
+                        )
+                    if not shutil.which("apt-get"):
+                        raise RuntimeError(f"Please install manually using your distro package manager: {', '.join(needed)}")
+                    if any(p in needed for p in ("adb", "fastboot")) and shutil.which("add-apt-repository"):
+                        probe = subprocess.run(["apt-cache", "show", "adb"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        if probe.returncode != 0:
+                            self._run_prep_cmd(
+                                ["sudo", "-n", "add-apt-repository", "-y", "universe"],
+                                label="Enabling Ubuntu universe repository (for adb/fastboot)",
+                            )
+                    self._run_prep_cmd(["sudo", "-n", "apt-get", "update"], label="Updating apt package list")
+                    self._run_prep_cmd(
+                        ["sudo", "-n", "apt-get", "install", "-y", *needed],
+                        label=f"Installing Linux packages ({', '.join(needed)})",
+                    )
+
+                if not check_mitmproxy_emudhra():
+                    if self.no_sudo:
+                        raise RuntimeError(
+                            f"Missing mitmproxy {MITMPROXY_VERSION}+ (--emudhra support). Restart without --no-sudo to install it."
+                        )
+                    arch = os.uname().machine
+                    if arch != "x86_64":
+                        raise RuntimeError(
+                            f"mitmproxy {MITMPROXY_VERSION}+ with --emudhra is required; please install it manually for {arch}."
+                        )
+                    tar_dest = WORK_DIR / f"mitmproxy-{MITMPROXY_VERSION}-linux-x86_64.tar.gz"
+                    try:
+                        self._download_file(
+                            MITMPROXY_TAR_URL,
+                            tar_dest,
+                            label=f"mitmproxy {MITMPROXY_VERSION} (--emudhra)",
+                            check_prep_cancel=True,
+                        )
+                        self._run_prep_cmd(
+                            ["sudo", "-n", "tar", "-xzf", str(tar_dest), "-C", "/usr/bin"],
+                            label=f"Installing mitmproxy {MITMPROXY_VERSION} into /usr/bin",
+                        )
+                    finally:
+                        tar_dest.unlink(missing_ok=True)
+                    if not check_mitmproxy_emudhra():
+                        raise RuntimeError("mitmdump was installed, but --emudhra support was not detected.")
+
+                if not QHEN_DIR.is_dir():
+                    self._run_prep_cmd(
+                        ["git", "clone", "https://github.com/TheOfficialFloW/Q-HEN", str(QHEN_DIR)],
+                        label="Cloning TheOfficialFloW/Q-HEN",
+                    )
+
+                exploit_dir = QHEN_DIR / "psportal-6.0.0-root"
+                if not exploit_dir.is_dir():
+                    self._run_prep_cmd(
+                        ["git", "clone", "https://github.com/milh0usec/psportal-6.0.0-root", str(exploit_dir)],
+                        label="Cloning milh0usec/psportal-6.0.0-root",
+                    )
+
+                # Fast Live-USB-friendly path: fetch prebuilt upstream release binaries (SHA-256 verified)
+                # so we only have to compile qhen_serve with the offline air-gap patch (~10s instead of 6+ GB Docker).
+                missing_core = any(
+                    resolve_qhen_bin(name) is None
+                    for name in ("qhen_ota_build", "qhen_pup_decrypt", "qhen_unlock")
+                )
+                if missing_core:
+                    tar_path = WORK_DIR / "qhen-build.tar.gz"
+                    sha_path = WORK_DIR / "qhen-build.tar.gz.sha256"
+                    try:
+                        self._download_file(
+                            f"{QHEN_RELEASE_BASE}/qhen-build.tar.gz",
+                            tar_path,
+                            label="official Q-HEN prebuilt binaries",
+                            check_prep_cancel=True,
+                        )
+                        self._download_file(
+                            f"{QHEN_RELEASE_BASE}/qhen-build.tar.gz.sha256",
+                            sha_path,
+                            label="Q-HEN SHA-256 checksum",
+                            check_prep_cancel=True,
+                            min_bytes=64,
+                        )
+                        sha_parts = sha_path.read_text(encoding="utf-8").strip().split()
+                        expected_sha = sha_parts[0].lower() if sha_parts else ""
+                        if len(expected_sha) != 64 or any(c not in "0123456789abcdef" for c in expected_sha):
+                            raise RuntimeError(
+                                "Downloaded qhen-build.tar.gz.sha256 does not contain a valid SHA-256 digest."
+                            )
+                        actual_sha = hashlib.sha256(tar_path.read_bytes()).hexdigest().lower()
+                        if expected_sha != actual_sha:
+                            raise RuntimeError(f"qhen-build.tar.gz SHA-256 mismatch ({actual_sha} != {expected_sha}).")
+                        self.set_prep(True, "Extracting verified Q-HEN prebuilt binaries into build/...", "info")
+                        qhen_resolved = QHEN_DIR.resolve()
+                        with tarfile.open(tar_path, "r:gz") as tf:
+                            for member in tf.getmembers():
+                                dest_member = (QHEN_DIR / member.name).resolve()
+                                if qhen_resolved not in dest_member.parents and dest_member != qhen_resolved:
+                                    raise RuntimeError(f"Unsafe path in qhen-build.tar.gz: {member.name}")
+                            tf.extractall(QHEN_DIR)
+                    finally:
+                        tar_path.unlink(missing_ok=True)
+                        sha_path.unlink(missing_ok=True)
+
+                self.set_prep(True, "Applying hardened offline AP patch to qhen_serve (ap.rs & mitm.rs)...", "info")
+                apply_offline_patch_to_qhen(QHEN_DIR)
+
+                qserve_bin = resolve_qhen_bin("qhen_serve")
+                qbytes = qserve_bin.read_bytes() if qserve_bin else b""
+                needs_build = (not qserve_bin) or (b"QHEN_OFFLINE" not in qbytes) or (b"Offline blocked upstream" not in qbytes)
+                if needs_build:
+                    cargo_bin = find_modern_cargo()
+                    if not cargo_bin:
+                        rustup_sh = WORK_DIR / "rustup-init.sh"
+                        try:
+                            self._download_file(
+                                "https://sh.rustup.rs",
+                                rustup_sh,
+                                label="Rust 1.85+ installer (rustup)",
+                                check_prep_cancel=True,
+                                min_bytes=1_000,
+                            )
+                            self._run_prep_cmd(
+                                [
+                                    "sh",
+                                    str(rustup_sh),
+                                    "-y",
+                                    "--profile",
+                                    "minimal",
+                                    "--default-toolchain",
+                                    "stable",
+                                    "--no-modify-path",
+                                ],
+                                label="Installing minimal Rust stable toolchain (~30–60s)",
+                            )
+                        finally:
+                            rustup_sh.unlink(missing_ok=True)
+                        cargo_bin = find_modern_cargo()
+
+                    built_fast = False
+                    if cargo_bin:
+                        cargo_dir = str(pathlib.Path(cargo_bin).parent)
+                        cargo_env = {"PATH": f"{cargo_dir}:{os.environ.get('PATH', '')}"}
+                        try:
+                            self._run_prep_cmd(
+                                [cargo_bin, "build", "--release", "-p", "qhen_serve"],
+                                cwd=QHEN_DIR,
+                                env=cargo_env,
+                                label="Building offline-patched qhen_serve (~15–45s)",
+                            )
+                            rel_bin = QHEN_DIR / "target/release/qhen_serve"
+                            if rel_bin.is_file():
+                                dst_bin = QHEN_DIR / "build/host/qhen_serve"
+                                dst_bin.parent.mkdir(parents=True, exist_ok=True)
+                                shutil.copy2(rel_bin, dst_bin)
+                                dst_bin.chmod(0o755)
+                                shutil.rmtree(QHEN_DIR / "target", ignore_errors=True)
+                                built_fast = True
+                        except PrepCancelled:
+                            raise
+                        except Exception as cargo_exc:
+                            if not shutil.which("docker"):
+                                raise RuntimeError(f"Building qhen_serve with cargo failed: {cargo_exc}")
+
+                    if not built_fast:
+                        docker_cmd = ["docker"]
+                        if subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+                            if self.no_sudo:
+                                raise RuntimeError("Docker requires sudo. Restart PortALL without --no-sudo to build Q-HEN.")
+                            docker_cmd = ["sudo", "-n", "docker"]
+                        self._run_prep_cmd(
+                            [*docker_cmd, "build", "--target", "export", "-o", ".", "."],
+                            cwd=QHEN_DIR,
+                            env={"DOCKER_BUILDKIT": "1"},
+                            label="Compiling Q-HEN binaries in Docker (~5–10 min fallback)",
+                        )
+
+                self.set_prep(False, "First-time Linux setup complete! Next, click '2. Prepare Offline Cache' for offline Android 15 files.", "ok")
+            except PrepCancelled:
+                self.set_prep(False, "Setup cancelled cleanly.", "warn")
+            except Exception as exc:
+                self.set_prep(False, f"Setup failed: {exc}", "error")
+
+        self.prep_thread = threading.Thread(target=_job, daemon=True)
+        self.prep_thread.start()
+
+    def start_prepare_cache_async(self):
+        with self.lock:
+            if self.prep_busy:
+                raise RuntimeError("A download/setup task is already running. Click Cancel first.")
+            self.prep_cancel_event.clear()
+            self.prep_busy = True
+            self.prep_tone = "info"
+            self.prep_msg = "Checking offline firmware cache..."
+
+        def _job():
+            try:
+                CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                files = find_cached_files()
+                if not files["pup"]:
+                    pup_dest = CACHE_DIR / "PS_Portal_remote_player_8.0.0.pup"
+                    self._download_file(PUP_800_URL, pup_dest, label="Sony 8.0.0 PUP (PlayStation CDN)", check_prep_cancel=True)
+                if not files["gsi"]:
+                    cfg = QHEN_DIR / "host/qhen_ota_build/src/gsi/config.rs"
+                    if not cfg.is_file():
+                        raise RuntimeError("Run '1. First-Time Linux Setup' first so PortALL can read the exact Android 15 GSI URL from Q-HEN.")
+                    joined = re.sub(r"\\\n[ \t]*", "", cfg.read_text(encoding="utf-8"))
+                    m = re.search(r'url:\s*"(https://dl\.google\.com/[^"]+)"', joined)
+                    if not m:
+                        raise RuntimeError("Could not find default Android 15 GSI URL in config.rs.")
+                    gsi_url = m.group(1)
+                    gsi_name = pathlib.Path(urllib.parse.urlparse(gsi_url).path).name
+                    self._download_file(gsi_url, CACHE_DIR / gsi_name, label=f"Android 15 GSI ({gsi_name})", check_prep_cancel=True)
+                exploit_dir = QHEN_DIR / "psportal-6.0.0-root"
+                if QHEN_DIR.is_dir() and not exploit_dir.is_dir():
+                    self._run_prep_cmd(
+                        ["git", "clone", "https://github.com/milh0usec/psportal-6.0.0-root", str(exploit_dir)],
+                        label="Cloning browser exploit repo",
+                    )
+                self.set_prep(False, "Offline firmware cache ready! You can now disconnect from the internet.", "ok")
+            except PrepCancelled:
+                self.set_prep(False, "Offline cache download cancelled cleanly (partial files removed).", "warn")
+            except Exception as exc:
+                self.set_prep(False, f"Prepare failed: {exc}", "error")
+
+        self.prep_thread = threading.Thread(target=_job, daemon=True)
+        self.prep_thread.start()
+
+    def start_cache_apps_async(self, app_ids, force=False):
+        with self.lock:
+            if self.prep_busy:
+                raise RuntimeError("A download/setup task is already running. Click Cancel first.")
+            self.prep_cancel_event.clear()
+            self.prep_busy = True
+            self.prep_tone = "info"
+            self.prep_msg = f"Caching {len(app_ids)} selected app(s) from official releases..."
+
+        def _job():
+            ok_names = []
+            errors = []
+            try:
+                for aid in app_ids:
+                    if self.prep_cancel_event.is_set():
+                        raise PrepCancelled()
+                    try:
+                        p = self.cache_catalog_app(aid, force=force, report_prep=True)
+                        ok_names.append(p.name)
+                    except PrepCancelled:
+                        raise
+                    except Exception as exc:
+                        errors.append(f"{aid}: {exc}")
+                if errors:
+                    self.set_prep(False, f"Cached {len(ok_names)} app(s). Errors: {'; '.join(errors)}", "error")
+                else:
+                    self.set_prep(False, f"Cached {len(ok_names)} app(s) directly from official developer releases.", "ok")
+            except PrepCancelled:
+                self.set_prep(False, "App download cancelled cleanly.", "warn")
+
+        self.prep_thread = threading.Thread(target=_job, daemon=True)
+        self.prep_thread.start()
+
+    def query_portal_free_mb(self):
+        _, df_out = self.run_cmd(self.adb_cmd("shell", "df", "-k", "/data"), stream=False, check=False)
+        free_mb = None
+        for line in df_out.splitlines()[1:]:
+            cols = line.split()
+            if len(cols) >= 4 and cols[3].isdigit():
+                free_mb = int(cols[3]) // 1024
+                break
+        with self.lock:
+            self.portal_free_mb = free_mb
+        if free_mb is not None:
+            level = "warn" if free_mb < 500 else "info"
+            self.log(f"Portal internal /data free space: ~{free_mb} MB", level)
+        return free_mb
+
+    def stage_exploit(self):
+        self.set_milestone("stage", "active")
+        self.run_cmd(["adb", "start-server"], stream=False)
+        pub_key = HOME / ".android/adbkey.pub"
+        for _ in range(10):
+            if pub_key.is_file():
+                break
+            time.sleep(0.5)
+        if not pub_key.is_file():
+            raise RuntimeError("ADB public key (~/.android/adbkey.pub) was not created.")
+
+        stage_py = (
+            "import pathlib, sys; "
+            "sys.path.insert(0, 'psportal-6.0.0-root/tools'); "
+            "import build_and_flash as bf; "
+            "d = bf.stage_fw73_variant(with_apk=False); "
+            "key = (pathlib.Path.home() / '.android/adbkey.pub').read_text().strip(); "
+            "p = d / 'root_adb_payload.js'; "
+            "p.write_text(p.read_text().replace('__ADB_PUB_KEY__', key, 1)); "
+            "r = d / 'root_adb.js'; "
+            "cmd = 'F=/dev/__properties__/u:object_r:build_prop:s0; "
+            "O=$(grep -abom1 ro.debuggable $F); "
+            "[ $O ] && printf 1 | dd of=$F bs=1 seek=$((${O%%:*}-92)) conv=notrunc'; "
+            "r.write_text(r.read_text().replace('\"#!/system/bin/sh\",', f'\"#!/system/bin/sh\", \"{cmd}\",', 1)); "
+            "print('Staged exploit in', d)"
+        )
+        self.run_cmd([sys.executable, "-c", stage_py], cwd=QHEN_DIR)
+
+        # Inject passive SHELL_OK visual lock into staged Portal index.html
+        idx_file = QHEN_DIR / "psportal-6.0.0-root/build/www_fw73/index.html"
+        if idx_file.is_file():
+            html = idx_file.read_text(encoding="utf-8", errors="replace")
+            if "portall_shell_ok_v1" not in html:
+                if "<head>" in html:
+                    html = html.replace("<head>", "<head>\n" + PORTAL_INJECT_SCRIPT, 1)
+                else:
+                    html = PORTAL_INJECT_SCRIPT + "\n" + html
+                idx_file.write_text(html, encoding="utf-8")
+                self.log("Applied Portal screen visual lock (replaces 'Done' and hides button after SHELL_OK).", "ok")
+        self.set_milestone("stage", "done")
+
+    def _lock_portal_index_on_disk(self):
+        idx_file = QHEN_DIR / "psportal-6.0.0-root/build/www_fw73/index.html"
+        if idx_file.is_file():
+            try:
+                idx_file.write_text(PORTAL_LOCKED_HTML, encoding="utf-8")
+            except OSError:
+                pass
+
+    def run_offline_ap_and_jailbreak(self, use_proxy=False):
+        if not use_proxy and self.no_sudo:
+            raise RuntimeError("Started with --no-sudo (UI preview only). Restart without --no-sudo to host the Wi-Fi AP, or enable LAN HTTP Proxy mode.")
+        qserve_bin = resolve_qhen_bin("qhen_serve")
+        if not qserve_bin:
+            raise RuntimeError("qhen_serve binary not found. Run '1. First-Time Linux Setup' first.")
+        if not check_mitmproxy_emudhra():
+            raise RuntimeError(
+                f"mitmdump with --emudhra (mitmproxy {MITMPROXY_VERSION}+) is not installed. Run '1. First-Time Linux Setup' first."
+            )
+
+        self.set_milestone("ap", "active")
+        if use_proxy:
+            self.set_banner(
+                "info",
+                "Starting LAN HTTP Proxy (qhen_serve --proxy)",
+                "Starting local proxy on port 8080 (blocks Sony 8.0.0 updates while serving the browser exploit over your LAN).",
+            )
+        else:
+            self.set_banner(
+                "info",
+                "Action on PlayStation Portal (~1–2 min, 100% Offline)",
+                f"1) Connect to Wi-Fi '{AP_SSID}'.  2) Exit Settings, tap the PS icon in the center, and pick Sign In Manually (or Legal Notices -> Other Documents).  3) Tap 'Jailbreak' ONCE and watch live logs below.",
+            )
+        with self.lock:
+            self.status = "waiting_portal"
+
+        if use_proxy:
+            cmd = [
+                "stdbuf", "-oL", "-eL",
+                str(qserve_bin),
+                "--proxy",
+                "--web-dir", "psportal-6.0.0-root/build/www_fw73",
+            ]
+            self._qserve_used_sudo = False
+            self.log(f"Starting Q-HEN LAN HTTP Proxy ({qserve_bin.relative_to(QHEN_DIR)} --proxy)...", "info")
+        else:
+            cmd = [
+                "sudo", "-n", "env", "QHEN_OFFLINE=1",
+                "stdbuf", "-oL", "-eL",
+                str(qserve_bin),
+                "--ssid", AP_SSID,
+                "--web-dir", "psportal-6.0.0-root/build/www_fw73",
+            ]
+            if self.iface:
+                cmd.extend(["-i", self.iface])
+            self._qserve_used_sudo = True
+            self.log(f"Starting offline '{AP_SSID}' Wi-Fi AP ({qserve_bin.relative_to(QHEN_DIR)})...", "info")
+
+        self.qserve_proc = subprocess.Popen(
+            cmd,
+            cwd=str(QHEN_DIR),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
+        )
+        assert self.qserve_proc.stdout is not None
+        fd = self.qserve_proc.stdout.fileno()
+
+        index_seen_at = None
+        warned_stall = False
+        shell_ok = False
+        stage2_missed = False
+        port_missed = False
+        handed_off = False
+        buf = bytearray()
+        log_out = (QHEN_DIR / "qhen_serve.log").open("w", encoding="utf-8")
+        try:
+            while True:
+                if self.cancel_event.is_set():
+                    raise UserCancelled()
+                if index_seen_at and not warned_stall and (time.time() - index_seen_at) > 60:
+                    warned_stall = True
+                    self.log("No SHELL_OK after 60s. If the Portal browser froze, hold Power to reboot the Portal and retry Sign In Manually.", "warn")
+                rlist, _, _ = select.select([fd], [], [], 0.25)
+                if not rlist:
+                    if self.qserve_proc.poll() is not None:
+                        break
+                    continue
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                while b"\n" in buf:
+                    idx = buf.find(b"\n")
+                    line = bytes(buf[:idx]).decode("utf-8", errors="replace").rstrip("\r")
+                    del buf[:idx + 1]
+                    log_out.write(line + "\n")
+                    log_out.flush()
+                    if line:
+                        self.log(line, "live")
+                    if re.search(r"AP '[^']+' is up", line) or "Connect to Wi-Fi AP on Portal:" in line:
+                        self.set_milestone("ap", "done")
+                        self.set_milestone("portal", "active")
+                    m_proxy = re.search(r"Configure HTTP proxy on Portal:\s*(\S+)", line)
+                    if m_proxy:
+                        addr = m_proxy.group(1)
+                        with self.lock:
+                            self.proxy_addr = addr
+                        host_ip = addr.split(":", 1)[0]
+                        self.set_milestone("ap", "done")
+                        self.set_milestone("portal", "active")
+                        self.set_banner(
+                            "info",
+                            f"Action on Portal — Set HTTP Proxy to {addr}",
+                            f"1) On Portal: Settings -> Network -> Set Up Internet Connection -> scroll to the bottom -> Set Up Manually (do NOT tap your Wi-Fi name directly — it auto-connects without a proxy).  2) Enter your Wi-Fi SSID/password, leave IP & DNS Automatic, set Proxy Server = Use, Address = {host_ip} (port 8080), then dismiss the keyboard and scroll down to Connect.  3) Exit Settings, tap the PS icon -> Sign In Manually (or Legal Notices -> Other Documents), and tap 'Jailbreak' ONCE.",
+                        )
+                    m = re.search(r"Portal connected:\s*(\d+\.\d+\.\d+\.\d+)", line)
+                    if m:
+                        with self.lock:
+                            self.portal_ip = m.group(1)
+                        self.set_milestone("portal", "done")
+                        self.set_milestone("exploit", "active")
+                    if "Serving index.html" in line and index_seen_at is None:
+                        index_seen_at = time.time()
+                        self.set_banner(
+                            "info",
+                            "Jailbreak Page Loaded (~30–60 sec)",
+                            "Tap the 'Jailbreak' button ONCE on your Portal screen and wait for SHELL_OK in the log below.",
+                        )
+                    if "raw.root.markers:" in line and "s2=1" in line:
+                        stage2_missed = True
+                    if "raw.root.poll:" in line and "port=1" in line:
+                        port_missed = True
+                    if "SHELL_OK" in line:
+                        if stage2_missed or port_missed:
+                            raise RuntimeError(
+                                "Browser exploit succeeded, but kernel stage-2 root missed on this boot "
+                                "(s2=1 / port=1 — normal ~2/3 success rate). Hold Power to reboot the Portal, then try again."
+                            )
+                        shell_ok = True
+                        self._lock_portal_index_on_disk()
+                        self.set_milestone("exploit", "done")
+                        with self.lock:
+                            self.status = "running"
+                        break
+                if shell_ok:
+                    # Keep draining qhen_serve stdout in background so the 64 KiB pipe never blocks during decrypt.
+                    proc_ref = self.qserve_proc
+                    rem_buf = bytearray(buf)
+
+                    def _drain_stdout():
+                        try:
+                            while True:
+                                r_ready, _, _ = select.select([fd], [], [], 0.5)
+                                if not r_ready:
+                                    if proc_ref.poll() is not None:
+                                        break
+                                    continue
+                                data = os.read(fd, 4096)
+                                if not data:
+                                    break
+                                rem_buf.extend(data)
+                                while b"\n" in rem_buf:
+                                    i = rem_buf.find(b"\n")
+                                    ln = bytes(rem_buf[:i]).decode("utf-8", errors="replace").rstrip("\r")
+                                    del rem_buf[:i + 1]
+                                    log_out.write(ln + "\n")
+                                log_out.flush()
+                            if rem_buf:
+                                log_out.write(bytes(rem_buf).decode("utf-8", errors="replace") + "\n")
+                                log_out.flush()
+                        except OSError:
+                            pass
+                        finally:
+                            try:
+                                log_out.close()
+                            except OSError:
+                                pass
+                            if proc_ref.stdout is not None:
+                                try:
+                                    proc_ref.stdout.close()
+                                except OSError:
+                                    pass
+
+                    handed_off = True
+                    self.qserve_drain_thread = threading.Thread(target=_drain_stdout, daemon=True)
+                    self.qserve_drain_thread.start()
+                    break
+        finally:
+            if not handed_off:
+                log_out.close()
+                if self.qserve_proc and self.qserve_proc.stdout is not None:
+                    try:
+                        self.qserve_proc.stdout.close()
+                    except OSError:
+                        pass
+
+        if self.cancel_event.is_set():
+            raise UserCancelled()
+        if not shell_ok:
+            raise RuntimeError("qhen_serve stopped before SHELL_OK was received.")
+
+    def run_safe_update_600(self, use_proxy=True):
+        if not use_proxy and self.no_sudo:
+            raise RuntimeError(
+                "Started with --no-sudo. Keep LAN HTTP Proxy Mode selected (recommended) or restart without --no-sudo for Wi-Fi AP mode."
+            )
+        qserve_bin = resolve_qhen_bin("qhen_serve")
+        if not qserve_bin:
+            raise RuntimeError("qhen_serve binary not found. Run '1. First-Time Linux Setup' first.")
+        if not check_mitmproxy_emudhra():
+            raise RuntimeError(
+                f"mitmdump with --emudhra (mitmproxy {MITMPROXY_VERSION}+) is not installed. Run '1. First-Time Linux Setup' first."
+            )
+
+        # qhen_serve requires a --web-dir containing index.html even when only proxying 6.0.0 updates.
+        web_dir = QHEN_DIR / "psportal-6.0.0-root/build/www_fw73"
+        if not (web_dir / "index.html").is_file():
+            web_dir = QHEN_DIR / "_safe_update_web"
+            web_dir.mkdir(parents=True, exist_ok=True)
+            (web_dir / "index.html").write_text(
+                "<!doctype html><html><body><h2>PortALL Safe 6.0.0 Update Proxy Active</h2></body></html>\n",
+                encoding="utf-8",
+            )
+
+        self.set_milestone("ap", "active")
+        if use_proxy:
+            self.set_banner(
+                "info",
+                "Starting Safe 6.0.0 LAN Proxy (qhen_serve --proxy)",
+                "Starting online proxy capped at firmware 6.0.0 (blocks 8.0.0+ updates automatically).",
+            )
+        else:
+            self.set_banner(
+                "info",
+                f"Starting Safe 6.0.0 Online Hotspot ({AP_SSID} AP)",
+                f"Starting Wi-Fi AP '{AP_SSID}' with internet sharing (requires Ethernet/second NIC) capped at firmware 6.0.0.",
+            )
+        with self.lock:
+            self.status = "waiting_portal"
+
+        clean_env = {k: v for k, v in os.environ.items() if k != "QHEN_OFFLINE"}
+        if use_proxy:
+            cmd = [
+                "stdbuf", "-oL", "-eL",
+                str(qserve_bin),
+                "--proxy",
+                "--web-dir", str(web_dir),
+            ]
+            self._qserve_used_sudo = False
+            self.log(f"Starting online Safe 6.0.0 LAN Proxy ({qserve_bin.relative_to(QHEN_DIR)} --proxy; QHEN_OFFLINE unset)...", "info")
+        else:
+            cmd = [
+                "sudo", "-n", "env", "-u", "QHEN_OFFLINE",
+                "stdbuf", "-oL", "-eL",
+                str(qserve_bin),
+                "--ssid", AP_SSID,
+                "--web-dir", str(web_dir),
+            ]
+            if self.iface:
+                cmd.extend(["-i", self.iface])
+            self._qserve_used_sudo = True
+            self.log(f"Starting online Safe 6.0.0 '{AP_SSID}' Wi-Fi AP ({qserve_bin.relative_to(QHEN_DIR)}; QHEN_OFFLINE unset)...", "info")
+
+        self.qserve_proc = subprocess.Popen(
+            cmd,
+            cwd=str(QHEN_DIR),
+            env=clean_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
+        )
+        assert self.qserve_proc.stdout is not None
+        fd = self.qserve_proc.stdout.fileno()
+        buf = bytearray()
+        intercept_seen = False
+        blocked_newer_seen = False
+        log_out = (QHEN_DIR / "qhen_serve.log").open("w", encoding="utf-8")
+        try:
+            while True:
+                if self.cancel_event.is_set():
+                    raise UserCancelled()
+                rlist, _, _ = select.select([fd], [], [], 0.25)
+                if not rlist:
+                    if self.qserve_proc.poll() is not None:
+                        break
+                    continue
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                while b"\n" in buf:
+                    idx = buf.find(b"\n")
+                    line = bytes(buf[:idx]).decode("utf-8", errors="replace").rstrip("\r")
+                    del buf[:idx + 1]
+                    log_out.write(line + "\n")
+                    log_out.flush()
+                    if line:
+                        self.log(line, "live")
+                    if re.search(r"AP '[^']+' is up", line) or "Connect to Wi-Fi AP on Portal:" in line:
+                        self.set_milestone("ap", "done")
+                        self.set_milestone("portal", "active")
+                        self.set_banner(
+                            "warn",
+                            f"Action on Portal — Connect to '{AP_SSID}' & Check Update (Wait Before Downloading!)",
+                            f"1) Connect Portal to Wi-Fi '{AP_SSID}'.  2) Trigger System Software Update (or initial setup).  3) NEVER click Download until PortALL confirms 'Fetching info.json' below.",
+                        )
+                    m_proxy = re.search(r"Configure HTTP proxy on Portal:\s*(\S+)", line)
+                    if m_proxy:
+                        addr = m_proxy.group(1)
+                        with self.lock:
+                            self.proxy_addr = addr
+                        host_ip = addr.split(":", 1)[0]
+                        self.set_milestone("ap", "done")
+                        self.set_milestone("portal", "active")
+                        self.set_banner(
+                            "warn",
+                            f"Action on Portal — Set HTTP Proxy to {addr} (Wait Before Downloading!)",
+                            f"1) On Portal: Settings -> Network -> Set Up Internet Connection -> scroll to the bottom -> Set Up Manually (do NOT tap your Wi-Fi name directly — enter SSID/password, IP/DNS Auto, Proxy = Use, Address = {host_ip}, Port = 8080, dismiss keyboard & scroll down to Connect).  2) Trigger System Software Update.  3) NEVER click Download until PortALL confirms 'Fetching info.json' below.",
+                        )
+                    m = re.search(r"Portal connected:\s*(\d+\.\d+\.\d+\.\d+)", line)
+                    if m:
+                        with self.lock:
+                            self.portal_ip = m.group(1)
+                        self.set_milestone("portal", "done")
+                        if not intercept_seen and not blocked_newer_seen:
+                            self.set_milestone("intercept", "active")
+                    if "Fetching info.json:" in line and not blocked_newer_seen:
+                        intercept_seen = True
+                        self.set_milestone("ap", "done")
+                        self.set_milestone("portal", "done")
+                        self.set_milestone("intercept", "done")
+                        self.set_milestone("update", "active")
+                        self.log("Confirmed qhen_serve intercepted info.json (capped at 6.0.0).", "ok")
+                        self.set_banner(
+                            "success",
+                            "Safe 6.0.0 Interception Confirmed! You May Download & Install",
+                            "qhen_serve intercepted info.json and capped updates at 6.0.0. Let the Portal download, install, and reboot into 6.0.0, then click 'Stop Proxy / Done' (or 'Stop Hotspot / Done').",
+                        )
+                    if "Blocked PUP targeting firmware" in line:
+                        blocked_newer_seen = True
+                        self.set_milestone("ap", "done")
+                        self.set_milestone("portal", "done")
+                        self.set_milestone("intercept", "done")
+                        self.set_milestone("update", "done")
+                        self.log("Q-HEN blocked an >6.0.0 update — your Portal is already on 6.0.0 or newer!", "ok")
+                        self.set_banner(
+                            "success",
+                            "Portal Already on 6.0.0+ (Newer Update Safely Blocked)",
+                            "Q-HEN blocked an update newer than 6.0.0, which means your Portal is already on 6.0.0–7.3.0! Click 'Stop Proxy / Done' and proceed directly to Temporary Root or Permanent Unlock.",
+                        )
+        finally:
+            log_out.close()
+            if self.qserve_proc and self.qserve_proc.stdout is not None:
+                try:
+                    self.qserve_proc.stdout.close()
+                except OSError:
+                    pass
+
+        if self.cancel_event.is_set():
+            raise UserCancelled()
+        raise RuntimeError("qhen_serve exited unexpectedly while running the Safe 6.0.0 update proxy.")
+
+    def connect_root_adb(self):
+        self.set_milestone("adb", "active")
+        ip = self.portal_ip
+        if not ip:
+            _, neigh = self.run_cmd(["ip", "neigh", "show"], stream=False, check=False)
+            m = re.search(r"(10\.42\.0\.\d+)", neigh)
+            if m:
+                ip = m.group(1)
+                with self.lock:
+                    self.portal_ip = ip
+        if not ip:
+            raise RuntimeError("Could not detect Portal IP address.")
+
+        serial = f"{ip}:5555"
+        with self.lock:
+            self.adb_serial = serial
+
+        self.log(f"Connecting root ADB to {serial}...", "info")
+        last_uid = ""
+        for attempt in range(1, 7):
+            if self.cancel_event.is_set():
+                raise UserCancelled()
+            self.run_cmd(["adb", "connect", serial], stream=False, check=False)
+            self.run_cmd(self.adb_cmd("root"), stream=False, check=False)
+            time.sleep(1.5 if attempt > 1 else 2.0)
+            self.run_cmd(["adb", "connect", serial], stream=False, check=False)
+            rc, uid_out = self.run_cmd(self.adb_cmd("shell", "id"), stream=False, check=False)
+            last_uid = uid_out.strip()
+            if rc == 0 and "uid=0(root)" in uid_out:
+                break
+            if attempt < 6:
+                self.log(f"Waiting for root ADB on {serial} (attempt {attempt}/6)...", "warn")
+        else:
+            raise RuntimeError(f"Root ADB failed on {serial} after retries (got: {last_uid or 'no response'}).")
+
+        self.log(f"Root ADB connected to {serial}!", "ok")
+        self.query_portal_free_mb()
+        self.set_milestone("adb", "done")
+
+    def _shell_as_shell_ctx(self, inner_cmd):
+        """Switch root shell subprocess to u:r:shell:s0 so Android servicemanager allows pm/am."""
+        return f"echo -n u:r:shell:s0 > /proc/self/attr/current; {inner_cmd}"
+
+    def _unlock_stock_apk_install(self):
+        """Flip Sony stock OS ro.vendor.disable.forbid_installapk to 1 (RAM-only, resets on reboot)."""
+        cmd = (
+            "F=/dev/__properties__/u:object_r:vendor_audio_prop:s0; "
+            "O=$(grep -a -b -o forbid_installapk $F | head -1 | cut -d: -f1); "
+            "case $O in ''|*[!0-9]*) O=0;; esac; "
+            "if [ $O -gt 3000 ] && [ $O -lt 3600 ]; then "
+            "printf 1 | dd of=$F bs=1 seek=$((O+24)) conv=notrunc 2>/dev/null; "
+            "fi; "
+            "echo FORBID=$(getprop ro.vendor.disable.forbid_installapk)"
+        )
+        _, out = self.run_cmd(self.adb_cmd("shell", cmd), stream=False, check=False)
+        if "FORBID=1" in out:
+            self.log("Unlocked stock APK install flag (ro.vendor.disable.forbid_installapk=1).", "ok")
+        else:
+            self.log(f"Stock APK install flag status: {out.strip() or 'unknown'}", "warn")
+
+    def list_third_party_pkgs(self):
+        if self.mode == "temp_root":
+            cmd = self.adb_cmd("shell", self._shell_as_shell_ctx("pm list packages -3"))
+        else:
+            cmd = self.adb_cmd("shell", "pm", "list", "packages", "-3")
+        _, out = self.run_cmd(cmd, stream=False, check=False)
+        pkgs = sorted(
+            line.replace("package:", "").strip()
+            for line in out.splitlines()
+            if line.strip().startswith("package:")
+        )
+        with self.lock:
+            self.installed_pkgs = pkgs
+        return pkgs
+
+    def install_and_launch_apk(self, apk_path, auto_launch=True):
+        apk_path = pathlib.Path(apk_path)
+        if not apk_path.is_file():
+            raise RuntimeError(f"APK not found: {apk_path}")
+        before = set(self.list_third_party_pkgs())
+        size_mb = round(apk_path.stat().st_size / (1024 * 1024), 1)
+        self.log(f"Installing {apk_path.name} ({size_mb} MB)...", "info")
+
+        if self.mode == "temp_root":
+            remote_apk = "/data/local/tmp/_portall_install.apk"
+            self.run_cmd(self.adb_cmd("push", apk_path, remote_apk))
+            self.run_cmd(self.adb_cmd("shell", "chmod", "644", remote_apk), stream=False, check=False)
+            try:
+                rc, out = self.run_cmd(
+                    self.adb_cmd("shell", self._shell_as_shell_ctx(f"pm install -r -g {remote_apk}")),
+                    check=False,
+                )
+                if rc != 0 or "Success" not in out:
+                    rc, out = self.run_cmd(
+                        self.adb_cmd("shell", self._shell_as_shell_ctx(f"pm install -r {remote_apk}")),
+                        check=False,
+                    )
+                if rc != 0 or "Success" not in out:
+                    fallback = (
+                        f"S=$(wc -c < {remote_apk}); "
+                        f"cmd package install -r -g -S $S < {remote_apk}"
+                    )
+                    rc, out = self.run_cmd(
+                        self.adb_cmd("shell", self._shell_as_shell_ctx(fallback)),
+                        check=False,
+                    )
+                    if rc != 0 or "Success" not in out:
+                        raise RuntimeError(f"APK install failed on stock Portal: {out.strip() or f'exit {rc}'}")
+            finally:
+                self.run_cmd(self.adb_cmd("shell", "rm", "-f", remote_apk), stream=False, check=False)
+        else:
+            rc, _ = self.run_cmd(self.adb_cmd("install", "-r", "-g", apk_path), check=False)
+            if rc != 0:
+                self.run_cmd(self.adb_cmd("install", "-r", apk_path))
+
+        after = self.list_third_party_pkgs()
+        self.query_portal_free_mb()
+        new_pkgs = [p for p in after if p not in before]
+        launch_pkg = new_pkgs[0] if new_pkgs else None
+        if not launch_pkg:
+            stem = apk_path.stem.lower()
+            for kw in ("peasyo", "chiaki", "ps5upload", "moonlight", "artemis", "betterxc", "fdroid", "obtainium"):
+                if kw in stem:
+                    launch_pkg = next((p for p in after if kw in p.lower()), None)
+                    break
+        if auto_launch and launch_pkg:
+            self.launch_pkg(launch_pkg)
+        else:
+            self.log(f"Installed {apk_path.name}.", "ok")
+
+    def launch_pkg(self, pkg_name):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", pkg_name or ""):
+            raise RuntimeError(f"Invalid Android package name: {pkg_name}")
+        self.log(f"Launching {pkg_name} on Portal...", "info")
+        if self.mode == "temp_root":
+            cmd = self.adb_cmd(
+                "shell",
+                self._shell_as_shell_ctx(f"monkey -p {pkg_name} -c android.intent.category.LAUNCHER 1"),
+            )
+        else:
+            cmd = self.adb_cmd("shell", "monkey", "-p", pkg_name, "-c", "android.intent.category.LAUNCHER", "1")
+        self.run_cmd(cmd, stream=False, check=False)
+        self.log(f"Launch command sent for {pkg_name}.", "ok")
+
+    def _set_portal_keep_awake(self, enable=True):
+        """Hold a kernel wake lock and keep the screen awake during long decrypt/pull operations."""
+        if enable:
+            _, cur_to = self.run_cmd(
+                self.adb_cmd("shell", self._shell_as_shell_ctx("settings get system screen_off_timeout")),
+                stream=False,
+                check=False,
+            )
+            cur_to = cur_to.strip()
+            if cur_to.isdigit():
+                self._prev_screen_timeout = cur_to
+            self.run_cmd(
+                self.adb_cmd(
+                    "shell",
+                    "echo portall_decrypt > /sys/power/wake_lock 2>/dev/null; "
+                    + self._shell_as_shell_ctx("svc power stayon true 2>/dev/null; settings put system screen_off_timeout 1800000 2>/dev/null"),
+                ),
+                stream=False,
+                check=False,
+            )
+            self.log("Portal keep-awake lock acquired for decrypt & pull.", "info")
+        else:
+            restore_to = self._prev_screen_timeout if self._prev_screen_timeout.isdigit() else "300000"
+            self.run_cmd(
+                self.adb_cmd(
+                    "shell",
+                    "echo portall_decrypt > /sys/power/wake_unlock 2>/dev/null; "
+                    + self._shell_as_shell_ctx(f"svc power stayon false 2>/dev/null; settings put system screen_off_timeout {restore_to} 2>/dev/null"),
+                ),
+                stream=False,
+                check=False,
+            )
+            self._prev_screen_timeout = ""
+
+    def _pull_with_progress(self, remote_path, local_path):
+        """Run adb pull while polling the growing local file so the UI shows live progress."""
+        local_path = pathlib.Path(local_path)
+        _, sz_out = self.run_cmd(
+            self.adb_cmd("shell", f"stat -c %s {remote_path} 2>/dev/null || wc -c < {remote_path}"),
+            stream=False,
+            check=False,
+        )
+        m_sz = re.search(r"(\d+)", sz_out or "")
+        total_bytes = int(m_sz.group(1)) if m_sz else 0
+        stop_watch = threading.Event()
+        started = time.time()
+        last_milestone = 0
+
+        def _watch():
+            nonlocal last_milestone
+            while not stop_watch.wait(1.5):
+                if not local_path.is_file():
+                    continue
+                try:
+                    cur = local_path.stat().st_size
+                except OSError:
+                    continue
+                elapsed = max(0.5, time.time() - started)
+                mb = cur / (1024 * 1024)
+                rate = mb / elapsed
+                if total_bytes > 0:
+                    tot_mb = total_bytes / (1024 * 1024)
+                    pct = min(99.9, (cur * 100.0) / total_bytes)
+                    msg = f"Pulling {local_path.name}: {mb:.1f} / {tot_mb:.1f} MB ({pct:.1f}%, {rate:.1f} MB/s)"
+                    milestone = (int(pct) // 25) * 25
+                    if milestone > last_milestone and milestone in (25, 50, 75):
+                        last_milestone = milestone
+                        self.log(msg, "live")
+                else:
+                    msg = f"Pulling {local_path.name}: {mb:.1f} MB ({rate:.1f} MB/s)"
+                with self.lock:
+                    self.live_progress = msg
+
+        watcher = threading.Thread(target=_watch, daemon=True)
+        watcher.start()
+        try:
+            self.run_cmd(self.adb_cmd("pull", remote_path, local_path))
+        finally:
+            stop_watch.set()
+            watcher.join(timeout=2.0)
+            with self.lock:
+                self.live_progress = ""
+
+    def _decrypt_pup_offline(self, pup_path, keep_awake_after=False):
+        decrypt_bin = resolve_qhen_bin("qhen_pup_decrypt")
+        if not decrypt_bin:
+            raise RuntimeError("qhen_pup_decrypt binary not found. Run '1. First-Time Linux Setup' first.")
+
+        self.query_portal_free_mb()
+        self._set_portal_keep_awake(True)
+        succeeded = False
+        try:
+            self.run_cmd(self.adb_cmd("push", decrypt_bin, "/data/local/tmp/qhen_pup_decrypt"))
+            self.run_cmd(self.adb_cmd("shell", "chmod", "755", "/data/local/tmp/qhen_pup_decrypt"))
+
+            # Upstream method (ee3b3bf+): stream cached .pup via adb reverse + 127.0.0.1 HTTP server
+            handler = functools.partial(QuietDirectoryHandler, directory=str(pup_path.parent))
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            local_port = httpd.server_address[1]
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+            rc_rev, _ = self.run_cmd(self.adb_cmd("reverse", "tcp:8000", f"tcp:{local_port}"), stream=False, check=False)
+            if rc_rev == 0:
+                self.log(f"Streaming {pup_path.name} offline via adb reverse (127.0.0.1:8000 -> host:{local_port}) — saves ~1.25 GB on Portal.", "ok")
+                try:
+                    self.run_cmd(self.adb_cmd(
+                        "shell",
+                        f"/data/local/tmp/qhen_pup_decrypt -i http://127.0.0.1:8000/{pup_path.name} -o /data/ota_package/PS_Portal_remote_player_8.0.0.zip",
+                    ))
+                finally:
+                    self.run_cmd(self.adb_cmd("reverse", "--remove", "tcp:8000"), stream=False, check=False)
+                    httpd.shutdown()
+                    httpd.server_close()
+
+                self.log("Pulling decrypted PS_Portal_remote_player_8.0.0.zip back to PC (~3–6 min)...", "info")
+                self._pull_with_progress("/data/ota_package/PS_Portal_remote_player_8.0.0.zip", DECRYPTED_ZIP)
+                self.run_cmd(self.adb_cmd("shell", "rm", "-f", "/data/ota_package/PS_Portal_remote_player_8.0.0.zip"), check=False)
+                succeeded = True
+                return
+
+            # Fallback if adb reverse is unavailable
+            httpd.shutdown()
+            httpd.server_close()
+            self.log("adb reverse unavailable — falling back to pushing 8.0.0.pup to Portal...", "warn")
+            self.run_cmd(self.adb_cmd("push", pup_path, "/data/local/tmp/PS_Portal_remote_player_8.0.0.pup"))
+            self.run_cmd(self.adb_cmd(
+                "shell",
+                "/data/local/tmp/qhen_pup_decrypt -i /data/local/tmp/PS_Portal_remote_player_8.0.0.pup -o /data/ota_package/PS_Portal_remote_player_8.0.0.zip",
+            ))
+            self._pull_with_progress("/data/ota_package/PS_Portal_remote_player_8.0.0.zip", DECRYPTED_ZIP)
+            self.run_cmd(self.adb_cmd(
+                "shell", "rm", "-f",
+                "/data/local/tmp/PS_Portal_remote_player_8.0.0.pup",
+                "/data/ota_package/PS_Portal_remote_player_8.0.0.zip",
+            ), check=False)
+            succeeded = True
+        finally:
+            if not (succeeded and keep_awake_after):
+                self._set_portal_keep_awake(False)
+
+    def _detect_single_usb_adb(self):
+        _, devices = self.run_cmd(["adb", "devices"], stream=False, check=False)
+        online = [ln.split("\t")[0] for ln in devices.splitlines() if "\tdevice" in ln]
+        if not online:
+            raise RuntimeError(
+                "No Portal detected via USB ADB. On Q-HEN Android 15: enable Developer Options -> USB Debugging, swipe down Quick Settings and switch the 'USB Hub' tile from DualSense to USB-C, plug in USB-C, and approve the RSA prompt."
+            )
+        if len(online) > 1:
+            raise RuntimeError(
+                f"Multiple ADB devices detected ({', '.join(online)}). Disconnect other Android devices so PortALL only targets your Portal."
+            )
+        with self.lock:
+            self.adb_serial = online[0]
+        return online[0]
+
+    def _wait_for_usb_adb_device(self, timeout=120):
+        self.log("Waiting for Portal to boot back into Android 15 USB ADB...", "info")
+        deadline = time.time() + timeout
+        while not self.cancel_event.is_set() and time.time() < deadline:
+            _, out = self.run_cmd(["adb", "devices"], stream=False, check=False, quiet=True)
+            online = [ln.split("\t")[0] for ln in out.splitlines() if "\tdevice" in ln]
+            if len(online) == 1:
+                with self.lock:
+                    self.adb_serial = online[0]
+                return online[0]
+            if len(online) > 1:
+                raise RuntimeError(
+                    f"Multiple ADB devices detected ({', '.join(online)}). Disconnect other Android devices."
+                )
+            time.sleep(2)
+        if self.cancel_event.is_set():
+            raise UserCancelled()
+        raise RuntimeError("Timed out waiting for Portal to return over USB ADB. Check USB Debugging, the Quick Settings 'USB Hub' tile (USB-C), and your cable.")
+
+    def _ensure_usb_root_adb(self):
+        self.run_cmd(self.adb_cmd("root"), stream=False, check=False)
+        for attempt in range(1, 8):
+            if self.cancel_event.is_set():
+                raise UserCancelled()
+            time.sleep(1.5 if attempt > 1 else 2.0)
+            rc, uid_out = self.run_cmd(self.adb_cmd("shell", "id"), stream=False, check=False, quiet=True)
+            if rc == 0 and "uid=0(root)" in uid_out:
+                return
+        raise RuntimeError("Could not obtain root ADB over USB. Ensure Q-HEN Android 15 is booted and USB Debugging is authorized.")
+
+    def _wait_for_fastboot_device(self, timeout=90):
+        if not shutil.which("fastboot"):
+            raise RuntimeError("fastboot is not installed. Run '1. First-Time Linux Setup' (or install android-tools-fastboot / fastboot) first.")
+        self.log("Waiting for Portal in userspace fastbootd mode...", "info")
+        deadline = time.time() + timeout
+        while not self.cancel_event.is_set() and time.time() < deadline:
+            _, out = self.run_cmd(["fastboot", "devices"], stream=False, check=False, quiet=True)
+            devs = []
+            for ln in out.splitlines():
+                parts = ln.strip().split()
+                if len(parts) >= 2 and parts[1] == "fastboot":
+                    devs.append(parts[0])
+            if len(devs) == 1:
+                self.log(f"Detected fastbootd device: {devs[0]}", "ok")
+                return devs[0]
+            if len(devs) > 1:
+                raise RuntimeError(f"Multiple fastboot devices detected ({', '.join(devs)}). Disconnect other devices.")
+            time.sleep(1.5)
+        if self.cancel_event.is_set():
+            raise UserCancelled()
+        raise RuntimeError("Timed out waiting for Portal in fastbootd mode. Check USB cable and permissions.")
+
+    def _sleep_cancellable(self, seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            if self.cancel_event.is_set():
+                raise UserCancelled()
+            time.sleep(min(0.5, max(0.05, end - time.time())))
+
+    def wait_for_usb_sideload_and_flash(self, zip_path):
+        self.set_milestone("sideload", "active")
+        with self.lock:
+            self.status = "waiting_sideload"
+        self.set_banner(
+            "warn",
+            "CRITICAL USB ORDER — Enter Android Recovery (~3–5 min)",
+            "1) Keep USB-C UNPLUGGED and hold VOLUME UP + Power into Recovery.  2) NOW plug USB-C into your PC and pick 'Apply update from ADB'.",
+        )
+        self.log("Waiting for Portal in USB 'sideload' mode...", "info")
+        sideload_serial = ""
+        while not self.cancel_event.is_set():
+            _, out = self.run_cmd(["adb", "devices"], stream=False, check=False, quiet=True)
+            sideload_devs = [ln.split("\t")[0] for ln in out.splitlines() if "\tsideload" in ln]
+            if sideload_devs:
+                sideload_serial = sideload_devs[0]
+                break
+            if "no permissions" in out and not self.no_sudo:
+                self.log("Restarting ADB server with elevated permissions...", "warn")
+                subprocess.run(["sudo", "-n", "adb", "kill-server"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(["sudo", "-n", "adb", "start-server"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(2)
+
+        if self.cancel_event.is_set():
+            raise UserCancelled()
+
+        self.set_banner(
+            "info",
+            f"Sideloading {zip_path.name} (~3–5 min)...",
+            "Do NOT unplug USB-C. Pausing near 47% or finishing at 94% is completely normal for Android OTA sideloads.",
+        )
+        self.run_cmd(["adb", "-s", sideload_serial, "sideload", zip_path])
+        self.set_milestone("sideload", "done")
+        with self.lock:
+            self.status = "done"
+            self.ended_at = time.time()
+        self.set_banner(
+            "success",
+            "Complete! Reboot your PlayStation Portal",
+            "Select 'Reboot system now' in Android Recovery on the Portal.",
+        )
+
+    def start_mode(self, mode, apk_ids=None, local_apk="", options=None):
+        apk_ids = apk_ids or []
+        options = options or {}
+        use_proxy = bool(options.get("use_proxy", False))
+        update_method = options.get("update_method", "sideload")
+        extra_action = options.get("extra_action", "create")
+
+        with self.lock:
+            if self.worker_thread and self.worker_thread.is_alive():
+                raise RuntimeError("A session is already running. Stop it first.")
+            self.cancel_event.clear()
+            self.unlock_event.clear()
+            self.play_protect_event.clear()
+            self.unlock_approved = False
+            self.mode = mode
+            self.started_at = time.time()
+            self.ended_at = None
+            self.status = "running"
+            self.portal_ip = ""
+            self.proxy_addr = ""
+            self.use_proxy = use_proxy
+            self.adb_serial = ""
+            self.portal_free_mb = None
+            self.live_progress = ""
+            self.model = ""
+            self.vendor_device = ""
+            self.dry_run_ok = False
+            self.battery = ""
+            self.gsf_id = ""
+            self.extra_size_mb = None
+            self._prev_screen_timeout = ""
+            self.unlock_blocked = False
+            self.unlock_block_reasons = []
+            self.installed_pkgs = []
+            self.logs = []
+
+            net_label = "2. LAN Proxy" if use_proxy else "2. Offline AP"
+            if mode == "safe_update_600":
+                safe_net = "1. LAN Proxy (6.0.0 Cap)" if use_proxy else "1. Online AP (6.0.0 Cap)"
+                self.milestones = [
+                    {"id": "ap", "label": safe_net, "eta": "~10s", "state": "pending"},
+                    {"id": "portal", "label": "2. Portal Connected", "eta": "~1m", "state": "pending"},
+                    {"id": "intercept", "label": "3. Confirm 6.0.0 Intercept", "eta": "~30s", "state": "pending"},
+                    {"id": "update", "label": "4. Update Portal to 6.0.0", "eta": "~5–8m", "state": "pending"},
+                ]
+            elif mode == "temp_root":
+                self.milestones = [
+                    {"id": "stage", "label": "1. Stage Exploit", "eta": "~10s", "state": "pending"},
+                    {"id": "ap", "label": net_label, "eta": "~10s", "state": "pending"},
+                    {"id": "portal", "label": "3. Portal Joined", "eta": "~1m", "state": "pending"},
+                    {"id": "exploit", "label": "4. SHELL_OK", "eta": "~1m", "state": "pending"},
+                    {"id": "adb", "label": "5. Root ADB & Apps", "eta": "~30s", "state": "pending"},
+                ]
+            elif mode == "usb_apps":
+                self.milestones = [
+                    {"id": "adb", "label": "1. Detect USB ADB", "eta": "~5s", "state": "pending"},
+                    {"id": "cache", "label": "2. Prepare APKs", "eta": "~30s", "state": "pending"},
+                    {"id": "install", "label": "3. Install on Portal", "eta": "~30s", "state": "pending"},
+                ]
+            elif mode == "unlock":
+                self.milestones = [
+                    {"id": "stage", "label": "1. Stage", "eta": "~10s", "state": "pending"},
+                    {"id": "ap", "label": net_label, "eta": "~10s", "state": "pending"},
+                    {"id": "portal", "label": "3. Portal Joined", "eta": "~1m", "state": "pending"},
+                    {"id": "exploit", "label": "4. SHELL_OK", "eta": "~1m", "state": "pending"},
+                    {"id": "adb", "label": "5. Root ADB", "eta": "~15s", "state": "pending"},
+                    {"id": "decrypt", "label": "6. Decrypt 8.0.0", "eta": "~5–10m", "state": "pending"},
+                    {"id": "unlock", "label": "7. Safety Gate & Unlock", "eta": "~3–5m", "state": "pending"},
+                    {"id": "build", "label": "8. Build GSI", "eta": "~2–4m", "state": "pending"},
+                    {"id": "sideload", "label": "9. USB Sideload", "eta": "~3–5m", "state": "pending"},
+                ]
+            elif mode == "update" and update_method == "fastboot":
+                self.milestones = [
+                    {"id": "adb", "label": "1. Detect USB ADB", "eta": "~5s", "state": "pending"},
+                    {"id": "build", "label": "2. Build Images", "eta": "~2m", "state": "pending"},
+                    {"id": "flash", "label": "3. Fastbootd Flash", "eta": "~1–2m", "state": "pending"},
+                ]
+            elif mode == "play_protect":
+                self.milestones = [
+                    {"id": "adb", "label": "1. USB Root ADB", "eta": "~10s", "state": "pending"},
+                    {"id": "read_id", "label": "2. Read GSF ID", "eta": "~5s", "state": "pending"},
+                    {"id": "register", "label": "3. Register With Google", "eta": "~1m", "state": "pending"},
+                    {"id": "apply", "label": "4. Apply & Refresh GMS", "eta": "~15s", "state": "pending"},
+                ]
+            elif mode == "extra_storage":
+                if extra_action == "remove":
+                    self.milestones = [
+                        {"id": "adb", "label": "1. Detect USB ADB", "eta": "~5s", "state": "pending"},
+                        {"id": "fastboot", "label": "2. Delete Partition", "eta": "~30s", "state": "pending"},
+                        {"id": "finish", "label": "3. Reboot Android", "eta": "~10s", "state": "pending"},
+                    ]
+                else:
+                    self.milestones = [
+                        {"id": "check", "label": "1. Check Super Space", "eta": "~10s", "state": "pending"},
+                        {"id": "fastboot", "label": "2. Create Partition", "eta": "~45s", "state": "pending"},
+                        {"id": "format", "label": "3. Format & Mount", "eta": "~45s", "state": "pending"},
+                    ]
+            else:
+                self.milestones = [
+                    {"id": "build", "label": "1. Build OTA", "eta": "~2–3m", "state": "pending"},
+                    {"id": "sideload", "label": "2. USB Sideload", "eta": "~3–5m", "state": "pending"},
+                ]
+
+        self.worker_thread = threading.Thread(
+            target=self._worker,
+            args=(mode, apk_ids, local_apk, options),
+            daemon=True,
+        )
+        self.worker_thread.start()
+
+    def _worker(self, mode, apk_ids, local_apk, options=None):
+        options = options or {}
+        use_proxy = bool(options.get("use_proxy", False))
+        update_method = options.get("update_method", "sideload")
+        extra_action = options.get("extra_action", "create")
+        try:
+            files = find_cached_files()
+            ota_bin = resolve_qhen_bin("qhen_ota_build")
+
+            if mode == "safe_update_600":
+                if not resolve_qhen_bin("qhen_serve"):
+                    raise RuntimeError("Q-HEN is not built yet. Return to Home and click '1. First-Time Linux Setup' first.")
+                self.run_safe_update_600(use_proxy=use_proxy)
+
+            elif mode == "usb_apps":
+                if not apk_ids and not local_apk:
+                    raise RuntimeError("Select at least one app (or local .apk) before starting.")
+                self.set_milestone("adb", "active")
+                self.set_banner("info", "Checking USB ADB Connection", "Connect your unlocked Android 15 Portal via USB-C (USB Debugging ON, Quick Settings 'USB Hub' tile set to USB-C).")
+                self._detect_single_usb_adb()
+                self.query_portal_free_mb()
+                self.set_milestone("adb", "done")
+
+                self.set_milestone("cache", "active")
+                queued = [self.cache_catalog_app(aid) for aid in apk_ids]
+                if local_apk:
+                    queued.append(APK_DIR / local_apk)
+                self.set_milestone("cache", "done")
+
+                self.set_milestone("install", "active")
+                self.set_banner("info", f"Installing {len(queued)} App(s) via USB", "Keep USB-C plugged in until installation completes.")
+                for apk_path in queued:
+                    self.install_and_launch_apk(apk_path, auto_launch=False)
+                self.set_milestone("install", "done")
+                with self.lock:
+                    self.status = "done"
+                    self.ended_at = time.time()
+                self.set_banner("success", "Apps Installed!", f"Installed {len(queued)} app(s) onto your Portal.")
+
+            elif mode == "temp_root":
+                if not resolve_qhen_bin("qhen_serve"):
+                    raise RuntimeError("Q-HEN is not built yet. Return to Home and click '1. First-Time Linux Setup' first.")
+                queued_apks = [self.cache_catalog_app(app_id) for app_id in apk_ids]
+                if local_apk:
+                    queued_apks.append(APK_DIR / local_apk)
+
+                self.stage_exploit()
+                self.run_offline_ap_and_jailbreak(use_proxy=use_proxy)
+                self.connect_root_adb()
+                self._unlock_stock_apk_install()
+                for idx, apk_path in enumerate(queued_apks):
+                    self.install_and_launch_apk(apk_path, auto_launch=(idx == len(queued_apks) - 1))
+                self.list_third_party_pkgs()
+                with self.lock:
+                    self.status = "temp_root_ready"
+                self.set_banner(
+                    "success",
+                    "Temporary Root Active (Zero Permanent Changes)",
+                    "Install or switch apps below. When finished, hold Power (~2–3s) on the Portal and tap Power Off before clicking Stop Hotspot.",
+                )
+
+            elif mode == "unlock":
+                unlock_bin = resolve_qhen_bin("qhen_unlock")
+                if not resolve_qhen_bin("qhen_serve") or not unlock_bin or not ota_bin:
+                    raise RuntimeError("Q-HEN binaries are incomplete. Return to Home and click '1. First-Time Linux Setup' first.")
+                if not files["gsi"]:
+                    raise RuntimeError(f"Missing cached Android 15 GSI in {CACHE_DIR}. Return to Home and click '2. Prepare Offline Cache' while online.")
+                if not (DECRYPTED_ZIP.is_file() and zipfile.is_zipfile(DECRYPTED_ZIP)) and not files["pup"]:
+                    raise RuntimeError(f"Missing PS_Portal_remote_player_8.0.0.pup in {CACHE_DIR}. Return to Home and click '2. Prepare Offline Cache' while online.")
+
+                self.stage_exploit()
+                self.run_offline_ap_and_jailbreak(use_proxy=use_proxy)
+                self.connect_root_adb()
+
+                self.set_milestone("decrypt", "active")
+                if DECRYPTED_ZIP.is_file() and zipfile.is_zipfile(DECRYPTED_ZIP):
+                    self.log("Found valid pre-decrypted PS_Portal_remote_player_8.0.0.zip — reusing it.", "ok")
+                    self._set_portal_keep_awake(True)
+                else:
+                    self.set_banner(
+                        "info",
+                        "Decrypting & Pulling 8.0.0.pup Offline (~6–10 min) — Hands Off Portal",
+                        "Streaming firmware via adb reverse. It's normal if the Portal returns to the PS symbol or dims — PortALL is keeping it awake in the background and will pause at the Safety Gate before anything permanent happens.",
+                    )
+                    self._decrypt_pup_offline(files["pup"], keep_awake_after=True)
+                self.set_milestone("decrypt", "done")
+
+                # MANDATORY SAFETY GATE — THREAD BLOCKS HERE UNTIL EXPLICIT USER APPROVAL
+                self.set_milestone("unlock", "active")
+                _, model = self.run_cmd(self.adb_cmd("shell", "getprop", "ro.product.model"), stream=False, check=False)
+                _, vendor_dev = self.run_cmd(self.adb_cmd("shell", "getprop", "ro.product.vendor.device"), stream=False, check=False)
+                _, bat = self.run_cmd(self.adb_cmd("shell", "cat", "/sys/class/power_supply/battery/capacity"), stream=False, check=False)
+                model = model.strip() or "unknown"
+                vendor_dev = vendor_dev.strip() or "unknown"
+                bat = bat.strip() or "unknown"
+
+                reasons = []
+                if any(b in model or b in vendor_dev for b in BLOCKED_MODELS):
+                    reasons.append(f"Unsupported 128 GB model detected ({model} / {vendor_dev}). Unlocking will brick this device.")
+                if bat.isdigit() and int(bat) < 60:
+                    reasons.append(f"Battery is {bat}% (must be at least 60% before unlocking).")
+
+                # Run upstream read-only preflight (--install --dry-run) before presenting the Safety Gate
+                self.log("Running read-only Q-HEN unlock preflight (qhen_unlock --install --dry-run)...", "info")
+                self.run_cmd(self.adb_cmd("push", unlock_bin, "/data/local/tmp/qhen_unlock"))
+                self.run_cmd(self.adb_cmd("shell", "chmod", "755", "/data/local/tmp/qhen_unlock"))
+                dry_rc, dry_out = self.run_cmd(
+                    self.adb_cmd("shell", "/data/local/tmp/qhen_unlock", "--install", "--dry-run"),
+                    check=False,
+                )
+                dry_ok = (dry_rc == 0) and ("[-]" not in dry_out)
+                if not dry_ok:
+                    dry_err = next((ln.strip() for ln in reversed(dry_out.splitlines()) if ln.strip()), f"exit {dry_rc}")
+                    reasons.append(f"Upstream qhen_unlock --dry-run preflight failed: {dry_err}")
+                else:
+                    self.log("Read-only qhen_unlock --dry-run preflight passed.", "ok")
+
+                with self.lock:
+                    self.model = model
+                    self.vendor_device = vendor_dev
+                    self.dry_run_ok = dry_ok
+                    self.battery = bat
+                    self.unlock_blocked = len(reasons) > 0
+                    self.unlock_block_reasons = reasons
+                    self.status = "confirm_unlock"
+
+                self.set_banner(
+                    "danger",
+                    "PAUSED AT BRICK-RISK GATE — Nothing Permanent Has Happened Yet",
+                    "Review your detected Hardware, Battery, and Q-HEN Dry-Run below. You can safely click Cancel to abort with zero permanent changes.",
+                )
+                self.log(f"Paused at Safety Gate. Model={model} (vendor={vendor_dev}), Battery={bat}%, DryRun={'OK' if dry_ok else 'FAILED'}.", "warn")
+
+                self.unlock_event.wait()
+                self._set_portal_keep_awake(False)
+                if self.cancel_event.is_set() or not self.unlock_approved or self.unlock_blocked:
+                    self.run_cmd(
+                        self.adb_cmd("shell", "rm", "-f", "/data/local/tmp/qhen_pup_decrypt", "/data/local/tmp/qhen_unlock"),
+                        stream=False,
+                        check=False,
+                    )
+                    self.stop_qserve()
+                    with self.lock:
+                        self.status = "stopped"
+                        self.ended_at = time.time()
+                    self.set_milestone("unlock", "error")
+                    self.set_banner(
+                        "warn",
+                        "Bootloader Unlock Safely Cancelled",
+                        "Nothing permanent was modified. Hold Power (~2–3s) on the Portal and tap Power Off before walking away.",
+                    )
+                    self.log("Bootloader unlock cancelled safely.", "warn")
+                    return
+
+                with self.lock:
+                    self.status = "running"
+                self.set_banner(
+                    "danger",
+                    "Unlocking Bootloader — HANDS OFF PORTAL (~3–5 min)",
+                    "The Portal will wipe data and automatically reboot 3 TIMES. Do not press Power while Android 15 builds on your PC.",
+                )
+                unlock_rc, unlock_out = self.run_cmd(
+                    self.adb_cmd("shell", "/data/local/tmp/qhen_unlock", "--install"),
+                    check=False,
+                )
+                if "[-]" in unlock_out:
+                    err_line = next((ln.strip() for ln in reversed(unlock_out.splitlines()) if "[-]" in ln), unlock_out.strip())
+                    raise RuntimeError(f"qhen_unlock --install reported an error: {err_line}")
+                self.set_milestone("unlock", "done")
+
+                self.set_milestone("build", "active")
+                out_ota = QHEN_DIR / "PS_Portal_remote_player_8.0.0_gsi.zip"
+                self.run_cmd([
+                    ota_bin,
+                    "--gsi",
+                    "--system-img", files["gsi"],
+                    "-i", DECRYPTED_ZIP,
+                    "-o", out_ota,
+                ], cwd=QHEN_DIR)
+                self.set_milestone("build", "done")
+                self.stop_qserve()
+                self.wait_for_usb_sideload_and_flash(out_ota)
+
+            elif mode == "update":
+                if not ota_bin:
+                    raise RuntimeError("qhen_ota_build not found. Run '1. First-Time Linux Setup' first.")
+                if not files["gsi"]:
+                    raise RuntimeError(f"Missing cached Android 15 GSI in {CACHE_DIR}.")
+                if not (DECRYPTED_ZIP.is_file() and zipfile.is_zipfile(DECRYPTED_ZIP)):
+                    raise RuntimeError(f"Missing decrypted stock zip at {DECRYPTED_ZIP}.")
+
+                if update_method == "fastboot":
+                    if not shutil.which("fastboot"):
+                        raise RuntimeError("fastboot is not installed. Run '1. First-Time Linux Setup' first.")
+                    self.set_milestone("adb", "active")
+                    self.set_banner(
+                        "info",
+                        "Checking USB ADB Connection",
+                        "Connect your unlocked Android 15 Portal via USB-C (USB Debugging ON, Quick Settings 'USB Hub' tile set to USB-C).",
+                    )
+                    self._detect_single_usb_adb()
+                    self.set_milestone("adb", "done")
+
+                    self.set_milestone("build", "active")
+                    self.set_banner(
+                        "info",
+                        "Building Fastbootd Images (~2 min)",
+                        "Building only system.img and vbmeta_system.img (--gsi --images). Keeps user data and /sdcard/Extra intact.",
+                    )
+                    img_dir = QHEN_DIR / "gsi_images"
+                    if img_dir.exists():
+                        shutil.rmtree(img_dir)
+                    self.run_cmd([
+                        ota_bin,
+                        "--gsi", "--images",
+                        "--system-img", files["gsi"],
+                        "-i", DECRYPTED_ZIP,
+                        "-o", img_dir,
+                    ], cwd=QHEN_DIR)
+                    sys_img = img_dir / "system.img"
+                    vbmeta_sys_img = img_dir / "vbmeta_system.img"
+                    if not sys_img.is_file() or not vbmeta_sys_img.is_file():
+                        raise RuntimeError(f"Expected system.img and vbmeta_system.img in {img_dir}, but they were not generated.")
+                    self.set_milestone("build", "done")
+
+                    self.set_milestone("flash", "active")
+                    self.set_banner(
+                        "warn",
+                        "Flashing System Images via fastbootd (~1–2 min) — Do NOT Unplug USB-C",
+                        "Rebooting Portal into userspace fastbootd and flashing ONLY system and vbmeta_system.",
+                    )
+                    self.run_cmd(self.adb_cmd("reboot", "fastboot"))
+                    fb_serial = self._wait_for_fastboot_device()
+                    self.run_cmd(["fastboot", "-s", fb_serial, "flash", "system", sys_img])
+                    self.run_cmd(["fastboot", "-s", fb_serial, "flash", "vbmeta_system", vbmeta_sys_img])
+                    self.run_cmd(["fastboot", "-s", fb_serial, "reboot"])
+                    self.set_milestone("flash", "done")
+                    with self.lock:
+                        self.status = "done"
+                        self.ended_at = time.time()
+                    self.set_banner(
+                        "success",
+                        "Quick Update Complete!",
+                        "Updated system & vbmeta_system via fastbootd. Your apps, data, and /sdcard/Extra were preserved.",
+                    )
+                else:
+                    self.set_milestone("build", "active")
+                    self.set_banner("info", "Building No-Wipe Q-HEN Update (~2–3 min)", "Rebuilding Android 15 GSI with --no-wipe to keep your apps and data.")
+                    out_ota = QHEN_DIR / "PS_Portal_remote_player_8.0.0_gsi_nowipe.zip"
+                    self.run_cmd([
+                        ota_bin,
+                        "--gsi", "--no-wipe",
+                        "--system-img", files["gsi"],
+                        "-i", DECRYPTED_ZIP,
+                        "-o", out_ota,
+                    ], cwd=QHEN_DIR)
+                    self.set_milestone("build", "done")
+                    self.wait_for_usb_sideload_and_flash(out_ota)
+
+            elif mode == "play_protect":
+                self.set_milestone("adb", "active")
+                self.set_banner(
+                    "info",
+                    "Connecting USB Root ADB",
+                    "Connect your unlocked Android 15 Portal via USB-C (USB Debugging ON, Quick Settings 'USB Hub' tile set to USB-C).",
+                )
+                self._detect_single_usb_adb()
+                self._ensure_usb_root_adb()
+                self.set_milestone("adb", "done")
+
+                self.set_milestone("read_id", "active")
+                self.set_banner(
+                    "info",
+                    "Reading Google Services Framework (GSF) ID",
+                    "Reading decimal android_id from GMS Checkin.xml...",
+                )
+                _, id_out = self.run_cmd(
+                    self.adb_cmd(
+                        "shell",
+                        'grep \'name="android_id"\' /data/user/0/com.google.android.gms/shared_prefs/Checkin.xml',
+                    ),
+                    stream=False,
+                    check=False,
+                )
+                m_id = re.search(r'value="(\d+)"', id_out or "")
+                if not m_id:
+                    self.run_cmd(self.adb_cmd("unroot"), stream=False, check=False)
+                    raise RuntimeError(
+                        "Could not find decimal android_id in Checkin.xml. Open the Play Store once on your Portal while connected to Wi-Fi, then try again."
+                    )
+                gsf_id = m_id.group(1)
+                with self.lock:
+                    self.gsf_id = gsf_id
+                    self.status = "play_protect_wait"
+                self.log(f"Found decimal GSF Android ID: {gsf_id}", "ok")
+                self.set_milestone("read_id", "done")
+
+                self.set_milestone("register", "active")
+                self.set_banner(
+                    "warn",
+                    "Register Your GSF ID on Google's Uncertified Page",
+                    "1) Copy your decimal GSF ID below.  2) Open google.com/android/uncertified/ and submit it.  3) Return here and click 'Apply Certification Now'.",
+                )
+                self.play_protect_event.wait()
+                if self.cancel_event.is_set():
+                    self.run_cmd(self.adb_cmd("unroot"), stream=False, check=False)
+                    raise UserCancelled()
+                self.set_milestone("register", "done")
+
+                with self.lock:
+                    self.status = "running"
+                self.set_milestone("apply", "active")
+                self.set_banner(
+                    "info",
+                    "Applying Certification & Clearing Stale GMS Cache (~15s)",
+                    "Triggering fresh Google check-in broadcasts and clearing stale compliance cache files...",
+                )
+                self.run_cmd(
+                    self.adb_cmd("shell", "am", "broadcast", "-a", "android.server.checkin.CHECKIN", "-p", "com.google.android.gms"),
+                    check=False,
+                )
+                self.run_cmd(
+                    self.adb_cmd(
+                        "shell", "am", "broadcast",
+                        "-a", "android.provider.Telephony.SECRET_CODE",
+                        "-d", "android_secret_code://2432546",
+                        "-p", "com.google.android.gms",
+                    ),
+                    check=False,
+                )
+                self._sleep_cancellable(5.0)
+                clear_script = (
+                    'for cache_file in /data/user/0/*/cache/gmscompliance.pb; do '
+                    '[ -f "$cache_file" ] || continue; '
+                    'am force-stop "$(echo "$cache_file" | cut -d/ -f5)"; '
+                    'rm -f "$cache_file"; '
+                    'done; '
+                    'am force-stop com.google.android.gms; '
+                    'rm -f /data/user/0/com.google.android.gms/files/gmscompliance/shared/cache.pb'
+                )
+                self.run_cmd(self.adb_cmd("shell", clear_script), check=False)
+                self.run_cmd(self.adb_cmd("unroot"), stream=False, check=False)
+                self.set_milestone("apply", "done")
+                with self.lock:
+                    self.status = "done"
+                    self.ended_at = time.time()
+                self.set_banner(
+                    "success",
+                    "Play Protect Certification Applied!",
+                    "Reopen the Google Play Store on your Portal. If it still shows uncertified, wait 2–5 minutes for Google propagation and run this tool once more.",
+                )
+
+            elif mode == "extra_storage":
+                if not shutil.which("fastboot"):
+                    raise RuntimeError("fastboot is not installed. Run '1. First-Time Linux Setup' first.")
+
+                if extra_action == "remove":
+                    self.set_milestone("adb", "active")
+                    self.set_banner("info", "Checking USB ADB Connection", "Connect your unlocked Android 15 Portal via USB-C (USB Debugging ON, Quick Settings 'USB Hub' tile set to USB-C).")
+                    self._detect_single_usb_adb()
+                    self.set_milestone("adb", "done")
+
+                    self.set_milestone("fastboot", "active")
+                    self.set_banner(
+                        "warn",
+                        "Removing Extra Storage Partition (/sdcard/Extra)",
+                        "Rebooting into fastbootd and deleting logical partition 'extra'. Keep USB-C connected.",
+                    )
+                    self.run_cmd(self.adb_cmd("reboot", "fastboot"))
+                    fb_serial = self._wait_for_fastboot_device()
+                    self.run_cmd(["fastboot", "-s", fb_serial, "delete-logical-partition", "extra"])
+                    self.set_milestone("fastboot", "done")
+
+                    self.set_milestone("finish", "active")
+                    self.run_cmd(["fastboot", "-s", fb_serial, "reboot"])
+                    self.set_milestone("finish", "done")
+                    with self.lock:
+                        self.status = "done"
+                        self.ended_at = time.time()
+                    self.set_banner(
+                        "success",
+                        "Extra Storage Partition Removed!",
+                        "Logical partition 'extra' was deleted cleanly and your Portal is rebooting into Android 15.",
+                    )
+                else:
+                    self.set_milestone("check", "active")
+                    self.set_banner("info", "Inspecting Super Partition Space (lpdump)", "Connect your unlocked Android 15 Portal via USB-C (USB Debugging ON, Quick Settings 'USB Hub' tile set to USB-C).")
+                    self._detect_single_usb_adb()
+                    _, lp_raw = self.run_cmd(self.adb_cmd("shell", "lpdump", "--json"), stream=False)
+                    try:
+                        lp_data = json.loads(lp_raw)
+                    except Exception as exc:
+                        raise RuntimeError(f"Failed to parse lpdump --json output from Portal: {exc}")
+
+                    existing_names = {p.get("name") for p in lp_data.get("partitions", []) if isinstance(p, dict)}
+                    if "extra" in existing_names:
+                        raise RuntimeError(
+                            "Logical partition 'extra' already exists on this Portal. Choose 'Remove /sdcard/Extra' first if you want to recreate it."
+                        )
+
+                    group_maxes = [
+                        int(g["maximum_size"])
+                        for g in lp_data.get("groups", [])
+                        if int(g.get("maximum_size", 0)) > 0
+                    ]
+                    super_dev = lp_data.get("super_device", {})
+                    max_sz = min(group_maxes) if group_maxes else (int(super_dev["total_size"]) - 4 * 1024 * 1024)
+                    used_sz = int(super_dev["used_size"])
+                    reserve = 256 * 1024 * 1024  # 256 MiB headroom for future fastbootd system updates
+                    free_sz = max(0, max_sz - used_sz - reserve)
+                    size_bytes = (free_sz // (1024 * 1024)) * (1024 * 1024)
+                    size_mib = size_bytes // (1024 * 1024)
+                    if size_bytes < 64 * 1024 * 1024:
+                        raise RuntimeError(
+                            f"Not enough unallocated space left in super partition (computed {size_mib} MiB after 256 MiB safety reserve)."
+                        )
+                    with self.lock:
+                        self.extra_size_mb = size_mib
+                    self.log(f"Computed 1 MiB-aligned extra partition size: {size_bytes} bytes ({size_mib} MiB, leaving 256 MiB reserve).", "ok")
+                    self.set_milestone("check", "done")
+
+                    self.set_milestone("fastboot", "active")
+                    self.set_banner(
+                        "warn",
+                        f"Creating /sdcard/Extra ({size_mib} MiB) in fastbootd — Do NOT Unplug USB-C",
+                        "Rebooting into userspace fastbootd, creating logical partition 'extra', and rebooting back to Android 15.",
+                    )
+                    self.run_cmd(self.adb_cmd("reboot", "fastboot"))
+                    fb_serial = self._wait_for_fastboot_device()
+                    self.run_cmd(["fastboot", "-s", fb_serial, "create-logical-partition", "extra", str(size_bytes)])
+                    self.run_cmd(["fastboot", "-s", fb_serial, "reboot"])
+                    self.set_milestone("fastboot", "done")
+
+                    self.set_milestone("format", "active")
+                    self.set_banner(
+                        "info",
+                        "Formatting & Mounting /sdcard/Extra (~45s)",
+                        "Waiting for Android 15 to finish booting over USB ADB, then formatting ext4 and running qhen.sh mount-extra.",
+                    )
+                    self._wait_for_usb_adb_device()
+                    self._ensure_usb_root_adb()
+                    self.run_cmd(
+                        self.adb_cmd(
+                            "shell",
+                            "mke2fs -t ext4 -m 0 -F /dev/block/mapper/extra && /system/bin/sh /system/etc/qhen.sh mount-extra",
+                        )
+                    )
+                    self.run_cmd(self.adb_cmd("unroot"), stream=False, check=False)
+                    self.set_milestone("format", "done")
+                    with self.lock:
+                        self.status = "done"
+                        self.ended_at = time.time()
+                    self.set_banner(
+                        "success",
+                        f"/sdcard/Extra Ready (+{size_mib} MiB)!",
+                        "Mounted at /sdcard/Extra and configured to auto-mount on every boot. Remember to back it up and remove it before sideloading a full recovery OTA.",
+                    )
+
+            elif mode == "stock":
+                if not ota_bin:
+                    raise RuntimeError("qhen_ota_build not found. Run '1. First-Time Linux Setup' first.")
+                if not (DECRYPTED_ZIP.is_file() and zipfile.is_zipfile(DECRYPTED_ZIP)):
+                    raise RuntimeError(f"Missing decrypted stock zip at {DECRYPTED_ZIP}.")
+                self.set_milestone("build", "active")
+                self.set_banner(
+                    "warn",
+                    "Building Signed Stock OTA (~2–3 min)",
+                    "Rebuilding signed stock OTA (--stock; keeps Q-HEN unlock chain and never passes --unpatched).",
+                )
+                out_ota = QHEN_DIR / "PS_Portal_remote_player_8.0.0_stock.zip"
+                self.run_cmd([
+                    ota_bin,
+                    "--stock",
+                    "-i", DECRYPTED_ZIP,
+                    "-o", out_ota,
+                ], cwd=QHEN_DIR)
+                self.set_milestone("build", "done")
+                self.wait_for_usb_sideload_and_flash(out_ota)
+
+        except UserCancelled:
+            self.stop_qserve()
+            already_stopped = False
+            with self.lock:
+                already_stopped = (self.status == "stopped")
+                self.live_progress = ""
+                self.status = "stopped"
+                if self.started_at and self.ended_at is None:
+                    self.ended_at = time.time()
+            self.set_banner("warn", "Cancelled by User", self._cancel_banner_msg())
+            if not already_stopped:
+                self.log("Session cancelled cleanly by user.", "warn")
+        except Exception as exc:
+            self.stop_qserve()
+            self.fail_active_milestone()
+            self.log(f"ERROR: {exc}", "error")
+            with self.lock:
+                self.live_progress = ""
+                self.status = "error"
+                self.ended_at = time.time()
+            self.set_banner("danger", "Stopped With an Error", str(exc))
+
+
+ENGINE = None
+
+
+HTML_PAGE = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PortALL — PlayStation Portal Wizard</title>
+<style>
+  :root {
+    --bg: #0f172a; --card: #1b263b; --inner: #111c30; --border: #2e3f5b;
+    --text: #eef2f6; --muted: #9aa9bf; --blue: #2563eb;
+    --sage-bg: rgba(167, 223, 184, 0.08);
+    --sage-border: rgba(146, 210, 170, 0.32);
+    --sage-text: #bfe8cd;
+    --sage-btn: #2f7d5c;
+    --amber-bg: rgba(251, 191, 36, 0.08); --amber-border: rgba(217, 155, 45, 0.35); --amber-text: #f3d285;
+    --red-bg: rgba(239, 68, 68, 0.09); --red-border: rgba(220, 76, 76, 0.38); --red-text: #f5b0b0;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); line-height: 1.4; }
+  a { color: #93c5fd; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 1020px; margin: 0 auto; padding: 14px 18px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 13px; padding: 14px 16px; margin-bottom: 13px; }
+  .hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: nowrap; }
+  .hero-top > div:first-child { flex: 1; min-width: 0; }
+  .hero-top > .row { flex-shrink: 0; }
+  @media (max-width: 640px) { .hero-top { flex-wrap: wrap; } }
+  h1 { margin: 0; font-size: 1.45rem; letter-spacing: -0.015em; }
+  .subtitle { color: var(--muted); font-size: 0.85rem; margin-top: 2px; }
+
+  .top-notices { display: flex; flex-direction: column; gap: 9px; margin-top: 10px; }
+  .notice-disclaimer { padding: 9px 12px; border-radius: 9px; background: rgba(251, 191, 36, 0.07); border: 1px solid rgba(217, 155, 45, 0.34); color: #ebd9b0; font-size: 0.79rem; }
+  .notice-needs { padding: 9px 12px; border-radius: 9px; background: var(--inner); border: 1px solid var(--border); color: #cbd5e1; font-size: 0.79rem; }
+  .notice-needs ul { margin: 5px 0 0 18px; padding: 0; }
+  .notice-needs li { margin-bottom: 2px; }
+
+  .divider { border: 0; border-top: 1px solid var(--border); margin: 11px 0 10px; }
+  .req-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  /* Flat non-clickable status indicators (visually distinct from buttons) */
+  .status-grid { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+  .stat { font-size: 0.72rem; padding: 3px 8px; border-radius: 5px; border: 1px solid transparent; background: rgba(15, 23, 42, 0.55); color: var(--muted); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; cursor: default; user-select: none; }
+  .stat .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+  .stat.ok { color: var(--sage-text); background: var(--sage-bg); }
+  .stat.ok .dot { background: #6ee7b7; }
+  .stat.warn { color: var(--amber-text); background: var(--amber-bg); }
+  .stat.warn .dot { background: #fbbf24; }
+  .stat.bad { color: var(--red-text); background: var(--red-bg); }
+  .stat.bad .dot { background: #f87171; }
+
+  /* Fixed-height anti-jump progress bar */
+  .prep-bar { margin-top: 10px; padding: 0 11px; height: 36px; border-radius: 8px; font-size: 0.8rem; border: 1px solid var(--border); background: var(--inner); color: #cde2fe; display: flex; justify-content: space-between; align-items: center; gap: 10px; overflow: hidden; }
+  .prep-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+  .prep-bar.ok { background: var(--sage-bg); border-color: var(--sage-border); color: var(--sage-text); }
+  .prep-bar.warn { background: var(--amber-bg); border-color: var(--amber-border); color: var(--amber-text); }
+  .prep-bar.error { background: var(--red-bg); border-color: var(--red-border); color: var(--red-text); }
+
+  /* Clearly clickable elevated buttons */
+  button, select { font: inherit; border-radius: 8px; padding: 7px 12px; cursor: pointer; }
+  select { background: var(--card); color: var(--text); font-size: 0.83rem; border: 1px solid #475569; }
+  button {
+    background: var(--blue); color: #fff; font-weight: 600; font-size: 0.83rem;
+    border: 1px solid rgba(255,255,255,0.22);
+    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255,255,255,0.16);
+    transition: transform 0.08s ease, filter 0.12s ease;
+  }
+  button:hover:not(:disabled) { filter: brightness(1.12); transform: translateY(-1px); }
+  button:active:not(:disabled) { transform: translateY(0); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
+  button.secondary { background: #334563; color: #f1f5f9; border-color: #5b7196; }
+  button.sage { background: var(--sage-btn); color: #f0fdf4; border-color: rgba(167, 243, 208, 0.38); }
+  button.danger { background: #c53030; color: #fff; border-color: rgba(254, 202, 202, 0.35); }
+  button.small { padding: 5px 10px; font-size: 0.76rem; }
+
+  .sec-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .sec-title { font-size: 1.02rem; font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .badge, .eta-tag { display: inline-flex; align-items: center; height: 21px; padding: 0 6px; border-radius: 5px; font-size: 0.67rem; font-weight: 700; letter-spacing: 0.03em; line-height: 1; white-space: nowrap; user-select: none; }
+  .badge { text-transform: uppercase; }
+  .badge.safe { background: var(--sage-bg); border: 1px solid var(--sage-border); color: var(--sage-text); }
+  .badge.perm { background: var(--red-bg); border: 1px solid var(--red-border); color: var(--red-text); }
+  .badge.usb { background: rgba(59, 130, 246, 0.14); border: 1px solid rgba(96, 165, 250, 0.35); color: #bfdbfe; }
+  .badge.untested { background: var(--amber-bg); border: 1px solid var(--amber-border); color: var(--amber-text); }
+  .eta-tag { color: var(--muted); background: rgba(255,255,255,0.04); border: 1px solid var(--border); font-weight: 600; flex-shrink: 0; }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 11px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 11px; }
+  .panel { background: var(--inner); border: 1px solid var(--border); border-radius: 10px; padding: 13px 14px; display: flex; flex-direction: column; justify-content: space-between; gap: 12px; }
+  .panel.safe-panel { border-color: var(--sage-border); background: linear-gradient(180deg, rgba(167, 223, 184, 0.04), var(--inner) 75px); }
+  .panel.perm-panel { border-color: rgba(220, 96, 96, 0.38); background: linear-gradient(180deg, rgba(239, 68, 68, 0.045), var(--inner) 75px); }
+  .panel h3 { margin: 0; font-size: 0.96rem; line-height: 1.25; }
+  .panel p { margin: 5px 0 0; font-size: 0.81rem; color: var(--muted); }
+  .panel-foot { display: flex; flex-direction: column; gap: 8px; }
+  .panel-tags { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: nowrap; }
+  .panel-tags .row { flex-wrap: nowrap; min-width: 0; }
+
+  .app-list { display: flex; flex-direction: column; gap: 7px; }
+  .choice-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 680px) { .choice-grid { grid-template-columns: 1fr; } }
+  .choice-card {
+    display: flex; align-items: flex-start; gap: 10px;
+    padding: 11px 13px; border-radius: 9px; cursor: pointer;
+    background: var(--inner); border: 1px solid var(--border);
+    transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+    text-align: left; user-select: none;
+  }
+  .choice-card:hover { border-color: #4b658f; background: #141f35; }
+  .choice-card.selected {
+    border-color: #60a5fa;
+    background: rgba(59, 130, 246, 0.11);
+    box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.25);
+  }
+  .choice-radio {
+    width: 16px; height: 16px; margin-top: 2px; border-radius: 50%; flex-shrink: 0;
+    border: 2px solid #64748b; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .choice-card.selected .choice-radio { border-color: #60a5fa; }
+  .choice-card.selected .choice-radio::after {
+    content: ""; width: 8px; height: 8px; border-radius: 50%; background: #60a5fa;
+  }
+  .choice-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 0.86rem; font-weight: 700; color: var(--text); }
+  .choice-desc { font-size: 0.77rem; color: var(--muted); margin-top: 3px; line-height: 1.35; }
+  .app-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 9px; background: var(--inner); border: 1px solid var(--border); }
+  .app-row label { display: flex; align-items: flex-start; gap: 9px; cursor: pointer; font-size: 0.85rem; flex: 1; }
+  .app-meta { color: var(--muted); font-size: 0.76rem; display: block; margin-top: 2px; }
+  .size-tag { font-size: 0.72rem; color: #cde2fe; background: rgba(59, 130, 246, 0.12); border: 1px solid rgba(96, 165, 250, 0.25); padding: 2px 7px; border-radius: 5px; white-space: nowrap; user-select: none; }
+  .mini-stat { font-size: 0.71rem; padding: 2px 6px; border-radius: 5px; color: var(--muted); background: rgba(255,255,255,0.04); white-space: nowrap; user-select: none; }
+  .mini-stat.ok { background: var(--sage-bg); color: var(--sage-text); }
+
+  .budget-box { background: var(--inner); border: 1px solid var(--border); border-radius: 10px; padding: 11px 13px; margin-top: 11px; }
+  .budget-bar { height: 7px; border-radius: 999px; background: #1e293b; overflow: hidden; margin-top: 7px; }
+  .budget-fill { height: 100%; background: var(--sage-btn); transition: width 0.25s ease; }
+
+  .step-preview { margin: 8px 0 0 18px; padding: 0; font-size: 0.83rem; color: #cbd5e1; }
+  .step-preview li { margin-bottom: 4px; }
+
+  .disclaimer-box { background: rgba(251, 191, 36, 0.07); border: 1px solid rgba(217, 155, 45, 0.35); border-radius: 10px; padding: 11px 13px; font-size: 0.82rem; color: #e9d9b4; }
+  .disclaimer-box ul { margin: 5px 0 0 18px; padding: 0; }
+  .disclaimer-box li { margin-bottom: 3px; }
+
+  details summary { cursor: pointer; font-weight: 600; font-size: 0.84rem; color: var(--muted); }
+  details[open] summary { color: var(--text); }
+  .credits-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; margin-top: 9px; }
+  .credit-item { background: var(--inner); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 0.79rem; }
+  .credit-item strong { display: block; font-size: 0.83rem; }
+  .credit-item span { color: var(--muted); font-size: 0.75rem; }
+
+  .row { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+
+  .banner { padding: 10px 15px; height: 86px; display: flex; flex-direction: column; justify-content: center; overflow-y: auto; border-radius: 10px; border: 1px solid var(--border); margin-bottom: 12px; }
+  .banner.info { background: #162447; border-color: #2c5282; }
+  .banner.warn { background: #3b2208; border-color: #b7791f; }
+  .banner.danger { background: #3b0d0d; border-color: #c53030; }
+  .banner.success { background: rgba(58, 125, 96, 0.20); border-color: var(--sage-border); }
+  .banner strong { display: block; font-size: 0.98rem; margin-bottom: 2px; flex-shrink: 0; }
+  .banner #bannerMsg { font-size: 0.86rem; line-height: 1.35; }
+
+  .steps { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 12px; }
+  .step { font-size: 0.78rem; padding: 5px 9px; border-radius: 6px; background: var(--inner); border: 1px solid var(--border); color: var(--muted); display: flex; gap: 5px; align-items: center; }
+  .step .seta { opacity: 0.7; font-size: 0.71rem; }
+  .step.active { border-color: var(--blue); color: #93c5fd; font-weight: 700; }
+  .step.done { background: var(--sage-bg); border-color: var(--sage-border); color: var(--sage-text); }
+  .step.error { background: var(--red-bg); border-color: var(--red-border); color: var(--red-text); }
+
+  .gate { border: 2px solid #dc2626; background: #2a0a0a; border-radius: 12px; padding: 15px; margin-bottom: 12px; }
+  .gate ul { margin: 8px 0 12px 18px; padding: 0; font-size: 0.88rem; }
+  .gate label { display: flex; gap: 8px; align-items: flex-start; font-size: 0.88rem; margin: 11px 0; cursor: pointer; }
+
+  .live-prog { margin-bottom: 8px; padding: 8px 11px; border-radius: 8px; background: #0c1a33; border: 1px solid #2c5282; color: #93c5fd; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.78rem; }
+  .live-prog-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .live-prog-track { height: 6px; border-radius: 999px; background: rgba(148, 163, 184, 0.2); overflow: hidden; margin-top: 6px; }
+  .live-prog-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #3b82f6, #38bdf8); transition: width 0.35s ease; }
+  .console { background: #070d19; border: 1px solid var(--border); border-radius: 10px; padding: 11px; height: clamp(520px, 62vh, 780px); min-height: 260px; resize: vertical; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.79rem; }
+  .log-line { white-space: pre-wrap; word-break: break-word; margin-bottom: 2px; }
+  .log-cmd { color: #7cc4fa; }
+  .log-ok { color: var(--sage-text); }
+  .log-warn { color: var(--amber-text); }
+  .log-error { color: #fca5a5; font-weight: 700; }
+  .log-live { color: #cbd5e1; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ======================================================== -->
+  <!-- PAGE 1: PREPARE, DISCLAIMERS, MODES & TOOLS              -->
+  <!-- ======================================================== -->
+  <div id="viewHome">
+    <div class="card">
+      <div class="hero-top">
+        <div>
+          <h1>PortALL</h1>
+          <div class="subtitle">Offline-capable PlayStation Portal wizard</div>
+        </div>
+        <div class="row hidden" id="resumeSessionWrap">
+          <button onclick="showView('session')">Return to Active Session &rarr;</button>
+        </div>
+      </div>
+
+      <div class="top-notices">
+        <div class="notice-disclaimer">
+          <strong>Disclaimer:</strong> Unofficial community tool, not affiliated with Sony or PlayStation. Provided as-is &mdash; unlocking or flashing firmware risks data loss or bricking (128 GB models are unsupported and will brick). No Sony firmware or paid APKs are bundled; all files download directly from their original authors. Items marked <strong>Untested</strong> have not yet been verified end-to-end on real hardware.
+        </div>
+        <div class="notice-needs">
+          <strong>What You Need:</strong>
+          <ul>
+            <li>Original 16 GB Portal (<code>CFI-Y1000 / 1001 / 1016</code>) on firmware <strong>7.3.0 or earlier</strong></li>
+            <li>At least <strong>60% battery</strong> for Permanent Unlock</li>
+            <li><strong>~10 GB free disk space</strong> and a Wi-Fi card with AP mode (or same-LAN HTTP Proxy)</li>
+            <li>Data-capable <strong>USB-C cable</strong> for Android 15 sideload &amp; USB tools</li>
+          </ul>
+        </div>
+      </div>
+
+      <hr class="divider" />
+
+      <div class="sec-header" style="margin-bottom: 0;">
+        <div class="sec-title" style="font-size: 0.94rem;"><span>System Checks &amp; Preparation</span></div>
+        <span class="subtitle" id="workDirLabel" style="margin: 0; font-size: 0.76rem;"></span>
+      </div>
+      <div class="status-grid" id="preflightPills">Loading checks...</div>
+      <div class="row" style="margin-top: 10px;">
+        <button class="small" id="btnFirstSetup" onclick="firstTimeSetup()">1. First-Time Linux Setup (~1–2m)</button>
+        <button class="small" id="btnPrepareCache" onclick="prepareCache()">2. Prepare Offline Cache (~3–6m)</button>
+        <button class="secondary small" onclick="refreshPreflight()">Refresh Checks</button>
+      </div>
+      <div class="prep-bar hidden" id="prepBarHome">
+        <span class="prep-text"></span>
+        <button class="danger small hidden prep-cancel" onclick="cancelPrep()">Cancel</button>
+      </div>
+    </div>
+
+    <!-- MODES: SAFE UPDATE 6.0.0 | TEMPORARY ROOT | PERMANENT UNLOCK -->
+    <div class="card">
+      <div class="sec-header">
+        <div class="sec-title"><span>Modes</span></div>
+        <span class="subtitle" style="margin: 0;">For stock Portals (firmware &le;7.3.0)</span>
+      </div>
+
+      <div class="grid-3">
+        <div class="panel">
+          <div>
+            <h3>Safe Update to 6.0.0</h3>
+            <p>For factory Portals below 6.0.0. Proxies Sony's update capped at 6.0.0 and blocks 8.0.0+. Skip if already 6.0.0&ndash;7.3.0.</p>
+          </div>
+          <div class="panel-foot">
+            <div class="panel-tags">
+              <div class="row" style="gap:5px;">
+                <span class="badge usb">FW &lt;6.0.0</span>
+                <span class="badge untested" id="tag-safe_update_600">Untested</span>
+              </div>
+              <span class="eta-tag">~5–10 min</span>
+            </div>
+            <button class="secondary" onclick="openSetup('safe_update_600')">Configure Safe Update &rarr;</button>
+          </div>
+        </div>
+
+        <div class="panel safe-panel">
+          <div>
+            <h3>Temporary Root</h3>
+            <p>qLiteOut-style RAM-only root on 6.0.0&ndash;7.3.0 over offline Wi-Fi with built-in app install &amp; launch. Reverts cleanly on reboot.</p>
+          </div>
+          <div class="panel-foot">
+            <div class="panel-tags">
+              <div class="row" style="gap:5px;">
+                <span class="badge safe">Zero Brick Risk</span>
+                <span class="badge untested" id="tag-temp_root">Untested</span>
+              </div>
+              <span class="eta-tag">~3–5 min</span>
+            </div>
+            <button class="secondary" onclick="openSetup('temp_root')">Configure Temporary Root &rarr;</button>
+          </div>
+        </div>
+
+        <div class="panel perm-panel">
+          <div>
+            <h3>Permanent Unlock</h3>
+            <p>Unlocks the bootloader on 6.0.0&ndash;7.3.0 and installs Android 15 via offline 8.0.0 decrypt and a mandatory Safety Gate.</p>
+          </div>
+          <div class="panel-foot">
+            <div class="panel-tags">
+              <div class="row" style="gap:5px;">
+                <span class="badge perm">Bootloader</span>
+                <span class="badge untested" id="tag-unlock">Untested</span>
+              </div>
+              <span class="eta-tag">~15–25 min</span>
+            </div>
+            <button class="secondary" onclick="openSetup('unlock')">Configure Permanent Unlock &rarr;</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ANDROID 15 TOOLS (USB) -->
+    <div class="card">
+      <div class="sec-header">
+        <div class="sec-title"><span>Android 15 Tools</span></div>
+        <span class="subtitle" style="margin: 0;">USB utilities for permanently unlocked Portals only</span>
+      </div>
+
+      <div class="grid-3">
+        <div class="panel">
+          <div>
+            <h3>Install Apps</h3>
+            <p>Batch-install free Remote Play clients, F-Droid, or local APKs over USB Debugging with a storage budget tracker.</p>
+          </div>
+          <div class="panel-foot">
+            <div class="panel-tags">
+              <div class="row" style="gap:5px;">
+                <span class="badge usb">Safe</span>
+                <span class="badge untested" id="tag-usb_apps">Untested</span>
+              </div>
+              <span class="eta-tag">~1–2 min</span>
+            </div>
+            <button class="secondary" onclick="openSetup('usb_apps')">Choose Apps to Install &rarr;</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div>
+            <h3>Update Android 15</h3>
+            <p>Update an existing Android 15 GSI install via Fastbootd Quick Update or Full Recovery OTA without wiping user data.</p>
+          </div>
+          <div class="panel-foot">
+            <div class="panel-tags">
+              <div class="row" style="gap:5px;">
+                <span class="badge usb">Keeps Data</span>
+                <span class="badge untested" id="tag-update">Untested</span>
+              </div>
+              <span class="eta-tag">~3–8 min</span>
+            </div>
+            <button class="secondary" onclick="openSetup('update')">Configure Update &rarr;</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div>
+            <h3>Revert to Stock Firmware</h3>
+            <p>Rebuild and sideload signed Sony 8.0.0 stock firmware while keeping Q-HEN recovery and unlock chain intact.</p>
+          </div>
+          <div class="panel-foot">
+            <div class="panel-tags">
+              <div class="row" style="gap:5px;">
+                <span class="badge usb">Wipes Data</span>
+                <span class="badge untested" id="tag-stock">Untested</span>
+              </div>
+              <span class="eta-tag">~5–8 min</span>
+            </div>
+            <button class="secondary" onclick="openSetup('stock')">Configure Revert &rarr;</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div>
+            <h3>Play Protect Certification</h3>
+            <p>Read your Portal's GSF ID for Google Play certification on GMS builds, then refresh check-in and compliance cache.</p>
+          </div>
+          <div class="panel-foot">
+            <div class="panel-tags">
+              <div class="row" style="gap:5px;">
+                <span class="badge usb">Safe</span>
+                <span class="badge untested" id="tag-play_protect">Untested</span>
+              </div>
+              <span class="eta-tag">~2–3 min</span>
+            </div>
+            <button class="secondary" onclick="openSetup('play_protect')">Certify Play Protect &rarr;</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div>
+            <h3>Extra Storage</h3>
+            <p>Create or remove an optional ~2.5 GB <code>/sdcard/Extra</code> partition from unused <code>super</code> space via <code>fastbootd</code>.</p>
+          </div>
+          <div class="panel-foot">
+            <div class="panel-tags">
+              <div class="row" style="gap:5px;">
+                <span class="badge usb">+~2.5 GB</span>
+                <span class="badge untested" id="tag-extra_storage">Untested</span>
+              </div>
+              <span class="eta-tag">~2–3 min</span>
+            </div>
+            <button class="secondary" onclick="openSetup('extra_storage')">Manage Extra Storage &rarr;</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- COMPACT CREDITS FOOTER -->
+    <div class="card" style="padding: 11px 16px;">
+      <details>
+        <summary>Credits &amp; Upstream Projects (all tools and APKs download directly from their original authors)</summary>
+        <div class="credits-grid" id="creditsGrid"></div>
+      </details>
+    </div>
+  </div>
+
+  <!-- ======================================================== -->
+  <!-- PAGE 2: MODE / TOOL SETUP, PACKAGES & STEP PREVIEW       -->
+  <!-- ======================================================== -->
+  <div id="viewSetup" class="hidden">
+    <div class="card">
+      <div class="hero-top">
+        <div>
+          <h1 id="setupTitle">Configure</h1>
+          <div class="subtitle" id="setupDesc"></div>
+          <div class="row" style="margin-top: 8px; gap: 6px;">
+            <span class="badge safe" id="setupBadge">Mode</span>
+            <span class="badge untested hidden" id="setupUntested">Untested</span>
+            <span class="eta-tag" id="setupEta">Est. --</span>
+          </div>
+        </div>
+        <div class="row">
+          <button class="secondary" onclick="showView('home')">&larr; Back to Home</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- PACKAGES PANEL (shown for temp_root and usb_apps) -->
+    <div class="card hidden" id="setupAppsCard">
+      <div class="sec-header" style="margin-bottom: 8px;">
+        <div>
+          <strong id="appsCardHeading">Free &amp; Open-Source Apps</strong>
+          <div class="subtitle" style="font-size: 0.79rem;">Downloads fetch directly from each author's official release page.</div>
+        </div>
+        <div class="row">
+          <button class="secondary small" id="btnRefreshSizes" onclick="refreshLiveSizes()">Refresh Sizes</button>
+          <button class="small" id="btnCacheChecked" onclick="cacheSelectedApps()">Cache Checked Online</button>
+        </div>
+      </div>
+
+      <div class="prep-bar hidden" id="prepBarSetup" style="margin: 0 0 11px;">
+        <span class="prep-text"></span>
+        <button class="danger small hidden prep-cancel" onclick="cancelPrep()">Cancel</button>
+      </div>
+
+      <div class="app-list" id="catalogList"></div>
+
+      <div style="margin-top: 12px;">
+        <label for="localApkStart" style="font-size: 0.81rem; color: var(--muted); display: block; margin-bottom: 5px;">
+          Custom local <code>.apk</code> <span id="apkDirLabel"></span>:
+        </label>
+        <div class="row" style="flex-wrap: nowrap; gap: 8px;">
+          <select id="localApkStart" style="flex: 1; min-width: 0;" onchange="updateStorageBudget()"></select>
+          <input type="file" id="apkUploadInput" accept=".apk" class="hidden" onchange="uploadLocalApk(this)" />
+          <button class="secondary small" id="btnAddApk" style="flex-shrink: 0; padding: 8px 12px;" onclick="document.getElementById('apkUploadInput').click()">Add .apk File&hellip;</button>
+        </div>
+      </div>
+
+      <div class="budget-box">
+        <div class="row" style="justify-content: space-between; font-size: 0.83rem;">
+          <strong id="budgetSummary">Selected: 0 apps</strong>
+          <span class="subtitle" style="margin: 0; font-size: 0.77rem;">Portal usable space: ~6.3 GB (~8.8 GB with /sdcard/Extra)</span>
+        </div>
+        <div class="budget-bar"><div class="budget-fill" id="budgetFill" style="width: 0%;"></div></div>
+        <div class="subtitle" style="font-size: 0.75rem; margin-top: 5px;">Installed apps expand to ~2.2&times; their raw APK size.</div>
+      </div>
+    </div>
+
+    <!-- MODE-SPECIFIC OPTIONS PANEL -->
+    <div class="card hidden" id="setupOptionsCard">
+      <div class="hidden" id="optSafeUpdateWrap">
+        <div style="font-size:0.84rem; font-weight:600; margin-bottom:8px;">Connection Mode <span class="subtitle" style="font-size:0.77rem; font-weight:400;">(PC internet required to fetch 6.0.0)</span></div>
+        <div class="choice-grid">
+          <div class="choice-card selected" id="choice-safe-proxy" onclick="setSafeUpdateConn('proxy')">
+            <span class="choice-radio"></span>
+            <div>
+              <div class="choice-title">LAN HTTP Proxy <span class="badge safe">Recommended</span></div>
+              <div class="choice-desc">Runs <code>qhen_serve --proxy</code> on port 8080. PC stays online on Wi-Fi; no <code>sudo</code> or second NIC needed.</div>
+            </div>
+          </div>
+          <div class="choice-card" id="choice-safe-ap" onclick="setSafeUpdateConn('ap')">
+            <span class="choice-radio"></span>
+            <div>
+              <div class="choice-title">Online Wi-Fi AP</div>
+              <div class="choice-desc">Hosts Wi-Fi <code>PortALL</code> via <code>sudo</code>. Portal never sees home Wi-Fi; requires Ethernet + AP Wi-Fi card.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hidden" id="optProxyWrap">
+        <div style="font-size:0.84rem; font-weight:600; margin-bottom:8px;">Portal Connection Mode</div>
+        <div class="choice-grid">
+          <div class="choice-card selected" id="choice-conn-ap" onclick="setUseProxy(false)">
+            <span class="choice-radio"></span>
+            <div>
+              <div class="choice-title">Offline Wi-Fi AP <span class="badge safe">Recommended</span></div>
+              <div class="choice-desc">100% air-gapped <code>PortALL</code> hotspot on your PC. Blocks all internet traffic; requires AP Wi-Fi card &amp; <code>sudo</code>.</div>
+            </div>
+          </div>
+          <div class="choice-card" id="choice-conn-proxy" onclick="setUseProxy(true)">
+            <span class="choice-radio"></span>
+            <div>
+              <div class="choice-title">LAN HTTP Proxy</div>
+              <div class="choice-desc">Fallback if your PC lacks AP Wi-Fi (no <code>sudo</code>). Portal routes through your router using your PC as proxy.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hidden" id="optUpdateMethodWrap">
+        <div style="font-size:0.84rem; font-weight:600; margin-bottom:8px;">Update Method</div>
+        <div class="choice-grid">
+          <div class="choice-card selected" id="choice-upd-fastboot" onclick="setUpdateMethod('fastboot')">
+            <span class="choice-radio"></span>
+            <div>
+              <div class="choice-title">Fastbootd Quick Update <span class="badge safe">Recommended</span></div>
+              <div class="choice-desc">Fastest (~3–4 min) via <code>--gsi --images</code>. Flashes only <code>system</code> &amp; <code>vbmeta_system</code>; preserves <code>/sdcard/Extra</code>.</div>
+            </div>
+          </div>
+          <div class="choice-card" id="choice-upd-sideload" onclick="setUpdateMethod('sideload')">
+            <span class="choice-radio"></span>
+            <div>
+              <div class="choice-title">Full Recovery OTA</div>
+              <div class="choice-desc">Builds and sideloads full OTA via <code>--gsi --no-wipe</code> in Android Recovery. Wipes <code>/sdcard/Extra</code> if present.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hidden" id="optExtraActionWrap">
+        <div style="font-size:0.84rem; font-weight:600; margin-bottom:8px;">Action</div>
+        <div class="choice-grid">
+          <div class="choice-card selected" id="choice-extra-create" onclick="setExtraAction('create')">
+            <span class="choice-radio"></span>
+            <div>
+              <div class="choice-title">Create /sdcard/Extra <span class="badge usb">+~2.5 GB</span></div>
+              <div class="choice-desc">Carves out unused <code>super</code> space (keeping a 256 MiB reserve), formats <code>ext4</code>, and auto-mounts on boot.</div>
+            </div>
+          </div>
+          <div class="choice-card" id="choice-extra-remove" onclick="setExtraAction('remove')">
+            <span class="choice-radio"></span>
+            <div>
+              <div class="choice-title">Remove /sdcard/Extra</div>
+              <div class="choice-desc">Cleanly deletes logical partition <code>extra</code> in <code>fastbootd</code> without touching <code>/data</code> or installed apps.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- PERMANENT / OTA TOOL OPTIONS & STEP PREVIEW PANEL -->
+    <div class="card hidden" id="setupPermCard">
+      <strong id="permCardHeading">Pre-Flight Check</strong>
+      <div class="status-grid" id="setupPermPills"></div>
+      <div style="margin-top: 12px;">
+        <strong>What Will Happen Step-by-Step:</strong>
+        <ol class="step-preview" id="setupStepList"></ol>
+      </div>
+    </div>
+
+    <!-- MODE-SPECIFIC NOTES & LAUNCH -->
+    <div class="card">
+      <div class="disclaimer-box" id="setupDisclaimers"></div>
+      <div class="row" style="justify-content: flex-end; margin-top: 12px;">
+        <button class="secondary" onclick="showView('home')">Cancel</button>
+        <button class="sage" id="btnLaunchMode" onclick="launchConfiguredMode()">Start &rarr;</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================================================== -->
+  <!-- PAGE 3: GUIDED ACTIVE SESSION VIEW                       -->
+  <!-- ======================================================== -->
+  <div id="viewSession" class="hidden">
+    <div class="card">
+      <div class="hero-top">
+        <div>
+          <h1 id="sessTitle">Active Session</h1>
+          <div class="row" style="margin-top: 8px; gap: 6px;">
+            <span class="eta-tag" id="sessEstimate">Est. --</span>
+            <span class="eta-tag" id="sessElapsed">Elapsed: 0:00</span>
+            <span class="eta-tag" id="sessRisk"></span>
+            <span class="stat ok hidden" id="sessFreeSpace"><span class="dot"></span><span id="sessFreeText"></span></span>
+          </div>
+        </div>
+        <div class="row">
+          <button class="secondary hidden" id="btnBackHome" onclick="backToHome()">&larr; Back to Home</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="banner info" id="bannerBox">
+      <strong id="bannerTitle">Starting...</strong>
+      <div id="bannerMsg">Preparing environment...</div>
+    </div>
+
+    <div class="steps" id="milestoneRow"></div>
+
+    <div class="card hidden" id="tempRootBox" style="border-color: var(--sage-border);">
+      <strong>Active Temporary Root Session</strong>
+      <p class="subtitle" style="margin: 3px 0 10px;">Portal IP: <code id="trIp"></code> &bull; Zero permanent changes made. Install more APKs or switch between installed apps below. When finished, hold <strong>Power (~2–3s) &rarr; Power Off</strong> on the Portal before clicking <strong>Stop Hotspot</strong>.</p>
+      <div class="row" style="margin-bottom: 10px;">
+        <select id="localApkSelect" style="min-width: 240px;"></select>
+        <button class="sage" onclick="tempRootAction('install_apk')">Install &amp; Launch APK</button>
+        <button class="secondary" onclick="tempRootAction('refresh_pkgs')">Refresh Installed Apps</button>
+      </div>
+      <div class="row">
+        <select id="installedPkgSelect" style="min-width: 240px;"></select>
+        <button class="sage" onclick="tempRootAction('launch_pkg')">Launch Selected App</button>
+      </div>
+    </div>
+
+    <div class="card hidden" id="playProtectBox" style="border-color: var(--amber-border); background: rgba(251, 191, 36, 0.06);">
+      <strong>Step 3: Register Your GSF Android ID With Google</strong>
+      <p class="subtitle" style="margin: 4px 0 10px;">GMS GSI builds must register their decimal Google Services Framework (GSF) ID once per factory reset.</p>
+      <div class="row" style="margin-bottom: 10px;">
+        <span style="font-size: 0.85rem;">Decimal GSF ID:</span>
+        <code id="gsfIdText" style="font-size: 0.98rem; padding: 4px 9px; background: var(--inner); border: 1px solid var(--border); border-radius: 6px; user-select: all;">-</code>
+        <button class="secondary small" onclick="copyGsfId()">Copy GSF ID</button>
+        <a href="https://www.google.com/android/uncertified/" target="_blank" rel="noopener" style="font-size: 0.84rem; font-weight: 600;">Open google.com/android/uncertified/ &nearr;</a>
+      </div>
+      <div class="row">
+        <button class="sage" onclick="applyPlayProtect()">I Registered It &mdash; Apply Certification Now</button>
+      </div>
+    </div>
+
+    <div class="gate hidden" id="unlockGate">
+      <strong style="color: #fca5a5; font-size: 1.06rem;">!!! BRICK RISK GATE — STEP 7 (qhen_unlock --install) !!!</strong>
+      <div style="margin-top: 8px;">
+        Detected Hardware: <strong id="gateModel">-</strong> &nbsp;|&nbsp; Battery: <strong id="gateBat">-</strong>% &nbsp;|&nbsp; Q-HEN Dry-Run: <strong id="gateDryRun">-</strong>
+      </div>
+      <div id="gateBlockBox" class="hidden" style="margin-top: 10px; padding: 10px; background: #7f1d1d; border-radius: 8px;"></div>
+      <ul>
+        <li>Original 16 GB Portal ONLY (CFI-Y1000 / 1001 / 1016 &mdash; NOT 128 GB).</li>
+        <li>Battery is at least 60% (plug the Portal into a charger if battery is close to 60%).</li>
+        <li>Unlocking WIPES ALL DATA and automatically reboots 3 TIMES (~3–5 min).</li>
+        <li>Do NOT touch Power, force-shutdown, or factory-reset mid-process until all 3 reboots finish.</li>
+      </ul>
+      <label id="gateCheckLabel">
+        <input type="checkbox" id="gateAck" onchange="syncGateBtn()" />
+        <span>I verified the model and battery above, and understand this permanently unlocks and wipes the Portal.</span>
+      </label>
+      <div class="row">
+        <button class="danger" id="btnConfirmUnlock" disabled onclick="unlockDecision(true)">Proceed With Permanent Unlock</button>
+        <button class="secondary" onclick="unlockDecision(false)">Cancel Safely (No Changes)</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content: space-between; margin-bottom: 8px;">
+        <strong>Live Activity Log</strong>
+        <div class="row">
+          <span class="subtitle" id="statusLabel" style="margin: 0;">Status: idle</span>
+          <button class="secondary small hidden" id="btnJumpLatest" onclick="jumpLogLatest()">&darr; Latest</button>
+          <button class="secondary small" onclick="copyLog()">Copy Log</button>
+          <button class="danger small hidden" id="btnStopSession" onclick="stopAll()">Cancel</button>
+        </div>
+      </div>
+      <div class="live-prog hidden" id="liveProgBox">
+        <div class="live-prog-text" id="liveProgText"></div>
+        <div class="live-prog-track hidden" id="liveProgTrack"><div class="live-prog-fill" id="liveProgFill"></div></div>
+      </div>
+      <div class="console" id="logBox"></div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+const TOKEN = "__TOKEN__";
+let currentView = "home";
+let setupMode = null;
+let logCursor = 0;
+let preflight = null;
+let selectedAppIds = new Set(); // No APKs pre-clicked
+let lastPrepBusy = false;
+let lastSizesBusy = false;
+let optSafeUpdateConn = "proxy";
+let optUseProxy = false;
+let optUpdateMethod = "fastboot";
+let optExtraAction = "create";
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function fmtElapsed(sec) {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m + ":" + String(s).padStart(2, "0");
+}
+
+function showView(view) {
+  currentView = view;
+  document.getElementById("viewHome").classList.toggle("hidden", view !== "home");
+  document.getElementById("viewSetup").classList.toggle("hidden", view !== "setup");
+  document.getElementById("viewSession").classList.toggle("hidden", view !== "session");
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function backToHome() {
+  refreshPreflight();
+  showView("home");
+}
+
+async function api(path, method="GET", body=null) {
+  const opts = { method, headers: { "X-Qhen-Token": TOKEN } };
+  if (body !== null) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  return data;
+}
+
+function statChip(text, cls) {
+  return `<span class="stat ${cls}"><span class="dot"></span>${esc(text)}</span>`;
+}
+
+function toggleAppSelection(id, checked) {
+  if (checked) selectedAppIds.add(id);
+  else selectedAppIds.delete(id);
+  updateStorageBudget();
+}
+
+function updateStorageBudget() {
+  if (!preflight) return;
+  const catalog = preflight.catalog || [];
+  const exp = preflight.install_expansion || 2.2;
+  const usable = preflight.portal_usable_mb || 6300;
+
+  let count = 0;
+  let apkMb = 0;
+  for (const app of catalog) {
+    if (selectedAppIds.has(app.id)) {
+      count += 1;
+      apkMb += (app.known_mb != null ? app.known_mb : app.est_mb);
+    }
+  }
+  const localSel = document.getElementById("localApkStart");
+  if (localSel && localSel.value) {
+    count += 1;
+    apkMb += (preflight.apk_sizes && preflight.apk_sizes[localSel.value]) ? preflight.apk_sizes[localSel.value] : 20;
+  }
+  const rawInst = apkMb * exp;
+  const instMb = rawInst > 0 && rawInst < 1 ? rawInst.toFixed(1) : String(Math.round(rawInst));
+  const pct = Math.min(100, Math.round((rawInst / usable) * 1000) / 10);
+  document.getElementById("budgetSummary").textContent =
+    `Selected: ${count} app${count === 1 ? "" : "s"} — ~${apkMb.toFixed(1)} MB APK · ~${instMb} MB est. on Portal (${pct}% of ~6.3 GB)`;
+  document.getElementById("budgetFill").style.width = Math.max(count ? 2 : 0, Math.min(100, pct)) + "%";
+}
+
+function renderCatalog() {
+  if (!preflight) return;
+  const exp = preflight.install_expansion || 2.2;
+  const box = document.getElementById("catalogList");
+  box.innerHTML = (preflight.catalog || []).map(app => {
+    const checked = selectedAppIds.has(app.id);
+    const hasExact = app.size_exact && app.known_mb != null;
+    const rawMb = hasExact ? app.known_mb : app.est_mb;
+    const rawInst = rawMb * exp;
+    const instMb = rawInst > 0 && rawInst < 1 ? rawInst.toFixed(1) : String(Math.round(rawInst));
+    const sizeLabel = hasExact
+      ? `${rawMb} MB APK · ~${instMb} MB installed`
+      : `~${rawMb} MB APK · ~${instMb} MB installed`;
+    const tagTxt = app.release_tag ? ` (${app.release_tag})` : "";
+    const cacheBtn = app.cached_file
+      ? `<button class="sage small" title="Cached locally (${esc(app.cached_file)}) — click to re-download latest" onclick="cacheSingleApp('${esc(app.id)}', true)">&#10003; Cached</button>`
+      : `<button class="secondary small" onclick="cacheSingleApp('${esc(app.id)}', false)">Cache</button>`;
+    return `
+      <div class="app-row">
+        <label>
+          <input type="checkbox" ${checked ? "checked" : ""} onchange="toggleAppSelection('${esc(app.id)}', this.checked)" />
+          <span>
+            <strong>${esc(app.name)}</strong><span style="color:#9aa9bf;font-size:0.77rem;">${esc(tagTxt)} &middot; ${esc(app.category)}</span>
+            <span class="app-meta">${esc(app.desc)}</span>
+          </span>
+        </label>
+        <div class="row" style="gap:6px; flex-shrink:0;">
+          <span class="size-tag">${esc(sizeLabel)}</span>
+          ${cacheBtn}
+        </div>
+      </div>`;
+  }).join("");
+  updateStorageBudget();
+}
+
+function renderCredits() {
+  if (!preflight) return;
+  const items = [
+    ...(preflight.core_credits || []).map(c => ({ title: c.name, sub: "by " + c.author, url: c.url })),
+    ...(preflight.catalog || []).map(a => ({ title: a.name + " (" + a.category + ")", sub: "by " + a.author, url: a.url_home })),
+  ];
+  document.getElementById("creditsGrid").innerHTML = items.map(it => `
+    <div class="credit-item">
+      <strong><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a></strong>
+      <span>${esc(it.sub)}</span>
+    </div>`).join("");
+}
+
+function syncTestedBadges() {
+  if (!preflight || !preflight.mode_meta) return;
+  for (const [id, meta] of Object.entries(preflight.mode_meta)) {
+    const el = document.getElementById("tag-" + id);
+    if (!el) continue;
+    if (meta.tested) {
+      el.className = "badge safe";
+      el.textContent = "Tested";
+    } else {
+      el.className = "badge untested";
+      el.textContent = "Untested";
+    }
+  }
+}
+
+function renderSetupPermPills() {
+  if (!preflight || !setupMode) return;
+  const p = preflight;
+  const chips = [];
+  if (setupMode === "safe_update_600") {
+    chips.push(statChip(p.qhen_serve ? `qhen_serve: Ready (${p.qhen_layout})` : "qhen_serve: Missing / Needs Setup", p.qhen_serve ? "ok" : "bad"));
+    chips.push(statChip(p.mitmproxy_ok ? "mitmproxy 12.3+: Ready" : "mitmproxy 12.3+: Missing", p.mitmproxy_ok ? "ok" : "bad"));
+    chips.push(statChip(p.ap_capable === true ? "Wi-Fi AP: Supported" : "Wi-Fi AP: Use LAN Proxy", p.ap_capable === true ? "ok" : "warn"));
+  } else if (setupMode === "unlock") {
+    chips.push(statChip(p.offline_airgapped ? `qhen_serve: Offline Air-Gap Ready (${p.qhen_layout})` : (p.offline_patched ? `qhen_serve: Needs Air-Gap Rebuild (${p.qhen_layout})` : "qhen_serve: Missing / Needs Build"), p.offline_airgapped ? "ok" : (p.offline_patched ? "warn" : "bad")));
+    chips.push(statChip(p.mitmproxy_ok ? "mitmproxy 12.3+: Ready" : "mitmproxy 12.3+: Missing", p.mitmproxy_ok ? "ok" : "bad"));
+    chips.push(statChip(p.exploit_repo ? "Browser Exploit: Ready" : "Browser Exploit: Missing", p.exploit_repo ? "ok" : "bad"));
+    chips.push(statChip(p.decrypted_zip ? "Decrypted 8.0.0.zip: Ready (skips decrypt)" : (p.pup_cached ? "8.0.0.pup: Cached" : "8.0.0.pup: Missing"), (p.decrypted_zip || p.pup_cached) ? "ok" : "bad"));
+    chips.push(statChip(p.gsi_cached ? "Android 15 GSI: Cached" : "Android 15 GSI: Missing", p.gsi_cached ? "ok" : "bad"));
+  } else if (setupMode === "update") {
+    chips.push(statChip(p.ota_build ? "qhen_ota_build: Ready" : "qhen_ota_build: Missing", p.ota_build ? "ok" : "bad"));
+    chips.push(statChip(p.fastboot_installed ? "Fastboot: Ready" : "Fastboot: Missing", p.fastboot_installed ? "ok" : "warn"));
+    chips.push(statChip(p.e2fsprogs_ok ? "e2fsprogs: Ready" : "e2fsprogs: Missing", p.e2fsprogs_ok ? "ok" : "warn"));
+    chips.push(statChip(p.decrypted_zip ? "Decrypted 8.0.0.zip: Ready" : "Decrypted 8.0.0.zip: Missing", p.decrypted_zip ? "ok" : "bad"));
+    chips.push(statChip(p.gsi_cached ? "Android 15 GSI: Cached" : "Android 15 GSI: Missing", p.gsi_cached ? "ok" : "bad"));
+  } else if (setupMode === "stock") {
+    chips.push(statChip(p.ota_build ? "qhen_ota_build: Ready" : "qhen_ota_build: Missing", p.ota_build ? "ok" : "bad"));
+    chips.push(statChip(p.e2fsprogs_ok ? "e2fsprogs: Ready" : "e2fsprogs: Missing", p.e2fsprogs_ok ? "ok" : "warn"));
+    chips.push(statChip(p.decrypted_zip ? "Decrypted 8.0.0.zip: Ready" : "Decrypted 8.0.0.zip: Missing", p.decrypted_zip ? "ok" : "bad"));
+  } else if (setupMode === "play_protect") {
+    chips.push(statChip(p.adb_installed ? "ADB: Ready" : "ADB: Missing", p.adb_installed ? "ok" : "bad"));
+  } else if (setupMode === "extra_storage") {
+    chips.push(statChip(p.adb_installed ? "ADB: Ready" : "ADB: Missing", p.adb_installed ? "ok" : "bad"));
+    chips.push(statChip(p.fastboot_installed ? "Fastboot: Ready" : "Fastboot: Missing", p.fastboot_installed ? "ok" : "bad"));
+  }
+  document.getElementById("setupPermPills").innerHTML = chips.join("");
+}
+
+function setSafeUpdateConn(val) {
+  optSafeUpdateConn = (val === "ap") ? "ap" : "proxy";
+  document.getElementById("choice-safe-proxy").classList.toggle("selected", optSafeUpdateConn === "proxy");
+  document.getElementById("choice-safe-ap").classList.toggle("selected", optSafeUpdateConn === "ap");
+  refreshSafeUpdatePreview();
+}
+
+function setUseProxy(flag) {
+  optUseProxy = !!flag;
+  document.getElementById("choice-conn-ap").classList.toggle("selected", !optUseProxy);
+  document.getElementById("choice-conn-proxy").classList.toggle("selected", optUseProxy);
+  refreshProxyPreview();
+}
+
+function setUpdateMethod(val) {
+  optUpdateMethod = (val === "sideload") ? "sideload" : "fastboot";
+  document.getElementById("choice-upd-fastboot").classList.toggle("selected", optUpdateMethod === "fastboot");
+  document.getElementById("choice-upd-sideload").classList.toggle("selected", optUpdateMethod === "sideload");
+  refreshUpdatePreview();
+}
+
+function setExtraAction(val) {
+  optExtraAction = (val === "remove") ? "remove" : "create";
+  document.getElementById("choice-extra-create").classList.toggle("selected", optExtraAction === "create");
+  document.getElementById("choice-extra-remove").classList.toggle("selected", optExtraAction === "remove");
+  refreshExtraPreview();
+}
+
+function refreshSafeUpdatePreview() {
+  if (setupMode !== "safe_update_600") return;
+  const conn = optSafeUpdateConn;
+  const stepList = document.getElementById("setupStepList");
+  const disc = document.getElementById("setupDisclaimers");
+  const btn = document.getElementById("btnLaunchMode");
+  if (conn === "ap") {
+    stepList.innerHTML = `
+      <li>Start online <code>PortALL</code> Wi-Fi hotspot sharing your PC's Ethernet internet.</li>
+      <li>Connect your Portal to Wi-Fi <code>PortALL</code> and trigger <strong>System Software Update</strong> (or initial setup).</li>
+      <li>Wait until PortALL confirms <code>Fetching info.json:</code> in the log, then download, install, and reboot into <code>6.0.0</code>.</li>
+      <li>Stop the hotspot and continue to <strong>Temporary Root</strong> or <strong>Permanent Unlock</strong>.</li>`;
+    disc.innerHTML = `<strong>Safety Rules:</strong><ul>
+      <li><strong>Never click Download</strong> until PortALL confirms <code>Fetching info.json:</code> in the log.</li>
+      <li>If PortALL logs <code>Blocked PUP targeting firmware 8.0.0</code>, your Portal is already on <code>6.0.0+</code> — skip straight to Temporary Root or Permanent Unlock.</li>
+    </ul>`;
+    btn.textContent = "Start Safe 6.0.0 Hotspot →";
+  } else {
+    stepList.innerHTML = `
+      <li>Start <code>qhen_serve --proxy</code> on port <code>8080</code>.</li>
+      <li>On Portal: <strong>Settings &rarr; Network &rarr; Set Up Internet Connection &rarr; scroll to the bottom &rarr; Set Up Manually</strong> (do <em>not</em> tap your Wi-Fi name directly; enter SSID/password, IP/DNS Auto, <strong>Proxy = Use</strong>, PC IP, port <code>8080</code>, then dismiss the keyboard &amp; scroll down to Connect).</li>
+      <li>Trigger <strong>System Software Update</strong> and wait until PortALL confirms <code>Fetching info.json:</code> in the log.</li>
+      <li>Download, install, and reboot into <code>6.0.0</code>, then stop the proxy.</li>`;
+    disc.innerHTML = `<strong>Safety Rules:</strong><ul>
+      <li><strong>Never click Download</strong> until PortALL confirms <code>Fetching info.json:</code> in the log.</li>
+      <li>If PortALL logs <code>Blocked PUP targeting firmware 8.0.0</code>, your Portal is already on <code>6.0.0+</code> — skip straight to Temporary Root or Permanent Unlock.</li>
+      <li><strong>LAN Proxy tip:</strong> After updating, forget your home Wi-Fi on the Portal (or keep the proxy enabled) so it cannot auto-update to <code>8.0.0+</code>.</li>
+    </ul>`;
+    btn.textContent = "Start Safe 6.0.0 Proxy →";
+  }
+}
+
+function refreshProxyPreview() {
+  const useProxy = optUseProxy;
+  if (setupMode === "temp_root") {
+    const disc = document.getElementById("setupDisclaimers");
+    const openStep = useProxy
+      ? `Scroll to the bottom of the Wi-Fi list &rarr; <strong>Set Up Manually</strong> (do <em>not</em> tap your SSID directly) with Proxy pointing to your PC's IP, tap <strong>PS icon &rarr; Sign In Manually</strong> (or Legal Notices &rarr; Other Documents), and tap <strong>Jailbreak</strong>.`
+      : `Connect to Wi-Fi <code>PortALL</code>, tap <strong>PS icon &rarr; Sign In Manually</strong> (or Legal Notices &rarr; Other Documents), and tap <strong>Jailbreak</strong>.`;
+    disc.innerHTML = `<strong>Notes:</strong><ul>
+      <li><strong>Open Browser:</strong> ${openStep}</li>
+      <li><strong>Switching Apps:</strong> Once active, use Page 3's <em>Install &amp; Launch APK</em> or <em>Launch Selected App</em> controls to switch apps on stock firmware.</li>
+      <li><strong>Before Stopping:</strong> Hold <strong>Power (~2–3s) &rarr; Power Off</strong> on the Portal first so it cannot reconnect to saved home Wi-Fi.</li>
+      <li><strong>Reversible:</strong> Root and wireless ADB run in RAM only and vanish on reboot.</li>
+    </ul>`;
+    return;
+  }
+  if (setupMode !== "unlock") return;
+  const stepList = document.getElementById("setupStepList");
+  if (useProxy) {
+    stepList.innerHTML = `
+      <li>Start <code>qhen_serve --proxy</code> on port <code>8080</code>.</li>
+      <li>Scroll to the bottom of the Portal's Wi-Fi list &rarr; <strong>Set Up Manually</strong> (do <em>not</em> tap your SSID directly) with Proxy pointing to your PC's IP, open <strong>PS icon &rarr; Sign In Manually</strong>, and tap <strong>Jailbreak</strong> once.</li>
+      <li>Stream &amp; decrypt <code>8.0.0.pup</code> offline via <code>adb reverse</code> (~5–10 min).</li>
+      <li><strong>Safety Gate Pause:</strong> Verify 16 GB model, battery &ge;60%, and <code>qhen_unlock --dry-run</code> before confirming.</li>
+      <li>Unlock bootloader (3 automatic reboots), build Android 15 GSI, and sideload over USB Recovery.</li>`;
+  } else {
+    stepList.innerHTML = `
+      <li>Start 100% offline air-gapped <code>PortALL</code> Wi-Fi hotspot.</li>
+      <li>Connect Portal to <code>PortALL</code>, open <strong>PS icon &rarr; Sign In Manually</strong>, and tap <strong>Jailbreak</strong> once.</li>
+      <li>Stream &amp; decrypt <code>8.0.0.pup</code> offline via <code>adb reverse</code> (~5–10 min).</li>
+      <li><strong>Safety Gate Pause:</strong> Verify 16 GB model, battery &ge;60%, and <code>qhen_unlock --dry-run</code> before confirming.</li>
+      <li>Unlock bootloader (3 automatic reboots), build Android 15 GSI, and sideload over USB Recovery.</li>`;
+  }
+}
+
+function refreshUpdatePreview() {
+  if (setupMode !== "update") return;
+  const method = optUpdateMethod;
+  const stepList = document.getElementById("setupStepList");
+  const disc = document.getElementById("setupDisclaimers");
+  const btn = document.getElementById("btnLaunchMode");
+  if (method === "fastboot") {
+    stepList.innerHTML = `
+      <li>Detect your Android 15 Portal over USB ADB.</li>
+      <li>Build <code>system.img</code> and <code>vbmeta_system.img</code> with <code>qhen_ota_build --gsi --images</code> (~2 min).</li>
+      <li>Reboot into <code>fastbootd</code>, flash <strong>only</strong> <code>system</code> and <code>vbmeta_system</code>, and reboot to Android 15.</li>`;
+    disc.innerHTML = `<strong>Notes:</strong><ul>
+      <li>Requires USB Debugging ON and Quick Settings <strong>USB Hub &rarr; USB-C</strong> (switch back to <strong>DualSense</strong> afterwards to restore the built-in controller).</li>
+      <li>Use only on an existing Q-HEN Android 15 GSI install on the same base firmware — never when switching from stock to GSI.</li>
+      <li>Preserves user data and <code>/sdcard/Extra</code>; never touches A/B slots or bootloader/AVB partitions.</li>
+    </ul>`;
+    btn.textContent = "Build & Flash via Fastbootd →";
+  } else {
+    stepList.innerHTML = `
+      <li>Build <code>PS_Portal_remote_player_8.0.0_gsi_nowipe.zip</code> (~2–3 min).</li>
+      <li>Unplug USB-C, hold <strong>Volume Up + Power</strong> for Recovery, plug back in, and pick <strong>Apply update from ADB</strong>.</li>
+      <li>Sideload automatically, then select <strong>Reboot system now</strong>.</li>`;
+    disc.innerHTML = `<strong>Notes:</strong><ul>
+      <li>Use only on an existing Q-HEN Android 15 install — never pass <code>--no-wipe</code> when switching from stock to GSI.</li>
+      <li>Full OTA sideloads wipe <code>/sdcard/Extra</code>; back it up and remove it first (or use Fastbootd Quick Update).</li>
+    </ul>`;
+    btn.textContent = "Build & Sideload Full OTA →";
+  }
+}
+
+function refreshExtraPreview() {
+  if (setupMode !== "extra_storage") return;
+  const action = optExtraAction;
+  const stepList = document.getElementById("setupStepList");
+  const disc = document.getElementById("setupDisclaimers");
+  const btn = document.getElementById("btnLaunchMode");
+  if (action === "remove") {
+    stepList.innerHTML = `
+      <li>Detect your Android 15 Portal over USB ADB.</li>
+      <li>Reboot into <code>fastbootd</code>, delete logical partition <code>extra</code>, and reboot to Android 15.</li>`;
+    disc.innerHTML = `<strong>Notes:</strong><ul>
+      <li><strong>Back up <code>/sdcard/Extra</code> first</strong> — deleting the partition erases its contents permanently.</li>
+      <li>Your Android apps and <code>/data</code> are untouched.</li>
+    </ul>`;
+    btn.textContent = "Remove /sdcard/Extra →";
+  } else {
+    stepList.innerHTML = `
+      <li>Query <code>lpdump --json</code> over USB ADB to compute the 1 MiB-aligned free space in <code>super</code>.</li>
+      <li>Create logical partition <code>extra</code> in <code>fastbootd</code> and reboot to Android 15.</li>
+      <li>Format <code>extra</code> as <code>ext4</code> and mount at <code>/sdcard/Extra</code> (auto-mounts on boot via <code>qhen.sh</code>).</li>`;
+    disc.innerHTML = `<strong>Notes:</strong><ul>
+      <li>Requires Q-HEN Android 15 (<code>db108a0+</code>) with USB Debugging ON and Quick Settings <strong>USB Hub &rarr; USB-C</strong> (switch back to <strong>DualSense</strong> afterwards).</li>
+      <li>Preserved by Fastbootd Quick Updates, but wiped by Full Recovery OTA sideloads — back up and remove before a full OTA.</li>
+      <li>Unencrypted and not counted inside Android's default Storage total.</li>
+    </ul>`;
+    btn.textContent = "Create & Mount /sdcard/Extra →";
+  }
+}
+
+function openSetup(mode) {
+  setupMode = mode;
+  const meta = (preflight && preflight.mode_meta && preflight.mode_meta[mode]) || {};
+  const badge = document.getElementById("setupBadge");
+  const unt = document.getElementById("setupUntested");
+  const eta = document.getElementById("setupEta");
+  const title = document.getElementById("setupTitle");
+  const desc = document.getElementById("setupDesc");
+  const appsCard = document.getElementById("setupAppsCard");
+  const optCard = document.getElementById("setupOptionsCard");
+  const optSafeUpd = document.getElementById("optSafeUpdateWrap");
+  const optProxy = document.getElementById("optProxyWrap");
+  const optUpd = document.getElementById("optUpdateMethodWrap");
+  const optExtra = document.getElementById("optExtraActionWrap");
+  const permCard = document.getElementById("setupPermCard");
+  const stepList = document.getElementById("setupStepList");
+  const disc = document.getElementById("setupDisclaimers");
+  const btn = document.getElementById("btnLaunchMode");
+
+  appsCard.classList.add("hidden");
+  optCard.classList.add("hidden");
+  optSafeUpd.classList.add("hidden");
+  optProxy.classList.add("hidden");
+  optUpd.classList.add("hidden");
+  optExtra.classList.add("hidden");
+  permCard.classList.add("hidden");
+  unt.classList.toggle("hidden", !!meta.tested);
+
+  if (mode === "safe_update_600") {
+    badge.className = "badge usb"; badge.textContent = "FW <6.0.0 Only";
+    eta.textContent = "~5–10 min";
+    title.textContent = "Safe Update to 6.0.0";
+    desc.textContent = "Updates factory Portals below 6.0.0 through Q-HEN's proxy, allowing ≤6.0.0 and blocking 8.0.0+.";
+    optCard.classList.remove("hidden");
+    optSafeUpd.classList.remove("hidden");
+    permCard.classList.remove("hidden");
+    document.getElementById("permCardHeading").textContent = "Readiness";
+    btn.className = "sage";
+    setSafeUpdateConn(optSafeUpdateConn);
+  } else if (mode === "temp_root") {
+    badge.className = "badge safe"; badge.textContent = "Zero Brick Risk";
+    eta.textContent = "~3–5 min";
+    title.textContent = "Temporary Root";
+    desc.textContent = "qLiteOut-style RAM-only root on stock 6.0.0–7.3.0 with optional Wi-Fi app install & launch.";
+    document.getElementById("appsCardHeading").textContent = "Free & Open-Source Apps (Optional)";
+    appsCard.classList.remove("hidden");
+    optCard.classList.remove("hidden");
+    optProxy.classList.remove("hidden");
+    btn.className = "sage"; btn.textContent = "Start Temporary Root →";
+    setUseProxy(optUseProxy);
+  } else if (mode === "usb_apps") {
+    badge.className = "badge usb"; badge.textContent = "Android 15 USB • Safe";
+    eta.textContent = "~1–2 min";
+    title.textContent = "Install Apps";
+    desc.textContent = "Batch-install open-source apps or local APKs onto Android 15 over USB-C.";
+    document.getElementById("appsCardHeading").textContent = "Free & Open-Source Apps";
+    appsCard.classList.remove("hidden");
+    disc.innerHTML = `<strong>Notes:</strong><ul>
+      <li>Enable <strong>Developer Options &rarr; USB Debugging</strong> on Android 15, swipe down Quick Settings and switch <strong>USB Hub &rarr; USB-C</strong>, plug in USB-C, and tap <strong>Allow</strong> on the RSA prompt (switch <strong>USB Hub</strong> back to <strong>DualSense</strong> afterwards for controller input).</li>
+      <li><em>Emulator tip:</em> Download TheOfficialFloW's <a href="https://github.com/TheOfficialFloW/mesa/releases/latest" target="_blank" rel="noopener">Mesa Turnip Adreno 610 Vulkan driver</a> for supported Android emulators.</li>
+    </ul>`;
+    btn.className = "sage"; btn.textContent = "Install Selected Apps via USB →";
+  } else if (mode === "unlock") {
+    badge.className = "badge perm"; badge.textContent = "Bootloader";
+    eta.textContent = "~15–25 min";
+    title.textContent = "Permanent Unlock";
+    desc.textContent = "Decrypts 8.0.0 offline, verifies hardware & battery at a mandatory Safety Gate, then unlocks and sideloads Android 15.";
+    optCard.classList.remove("hidden");
+    optProxy.classList.remove("hidden");
+    permCard.classList.remove("hidden");
+    document.getElementById("permCardHeading").textContent = "Readiness";
+    disc.innerHTML = `<strong>Critical Brick Warnings:</strong><ul>
+      <li><strong>16 GB Models Only (<code>CFI-Y1000 / 1001 / 1016</code> on <code>6.0.0&ndash;7.3.0</code>):</strong> 128 GB models (<code>CFI-Y2100 / 2105 / CFIJ-18100</code>) are unsupported and hard-blocked at the Safety Gate.</li>
+      <li><strong>Power &amp; Stability:</strong> Keep battery &ge;60% (plug in if close) and never force-shutdown or factory-reset mid-process.</li>
+      <li><strong>No EDL / No Bootloader Fastboot:</strong> Once unlocked, never switch A/B slots (<code>set_active</code> / <code>bootctl</code>), flash non-system partitions (<code>vbmeta</code>, <code>init_boot</code>, <code>boot</code>), or install official Sony <code>8.0.0+</code> OTAs.</li>
+    </ul>`;
+    btn.className = ""; btn.textContent = "Start Permanent Unlock →";
+    setUseProxy(optUseProxy);
+  } else if (mode === "update") {
+    badge.className = "badge usb"; badge.textContent = "Android 15 USB • Keeps Data";
+    eta.textContent = "~3–8 min";
+    title.textContent = "Update Android 15";
+    desc.textContent = "Update an existing Q-HEN Android 15 GSI install without wiping your apps or data.";
+    optCard.classList.remove("hidden");
+    optUpd.classList.remove("hidden");
+    permCard.classList.remove("hidden");
+    document.getElementById("permCardHeading").textContent = "Readiness";
+    btn.className = "";
+    setUpdateMethod(optUpdateMethod);
+  } else if (mode === "stock") {
+    badge.className = "badge usb"; badge.textContent = "Android 15 USB • Wipes Data";
+    eta.textContent = "~5–8 min";
+    title.textContent = "Revert to Stock Firmware";
+    desc.textContent = "Rebuilds and sideloads signed Sony 8.0.0 stock firmware while keeping Q-HEN recovery intact.";
+    permCard.classList.remove("hidden");
+    document.getElementById("permCardHeading").textContent = "Readiness";
+    stepList.innerHTML = `
+      <li>Build signed <code>PS_Portal_remote_player_8.0.0_stock.zip</code> (~2–3 min).</li>
+      <li>Unplug USB-C, hold <strong>Volume Up + Power</strong> for Recovery, plug back in, and pick <strong>Apply update from ADB</strong>.</li>
+      <li>Sideload automatically, then select <strong>Reboot system now</strong>.</li>`;
+    disc.innerHTML = `<strong>Notes:</strong><ul>
+      <li><strong>Wipes User Data:</strong> Switching back to Sony stock intentionally wipes <code>/data</code> to prevent bootloops.</li>
+      <li>Uses <code>--stock</code> (never exposes <code>--unpatched</code>) so Q-HEN recovery stays intact. Do not install official Sony OTAs over it.</li>
+    </ul>`;
+    btn.className = ""; btn.textContent = "Build & Sideload Signed Stock →";
+  } else if (mode === "play_protect") {
+    badge.className = "badge usb"; badge.textContent = "Android 15 USB • Safe";
+    eta.textContent = "~2–3 min";
+    title.textContent = "Play Protect Certification";
+    desc.textContent = "Certify Google Play on GMS builds by registering your Portal's GSF Android ID.";
+    permCard.classList.remove("hidden");
+    document.getElementById("permCardHeading").textContent = "Readiness";
+    stepList.innerHTML = `
+      <li>Connect via USB ADB and obtain temporary <code>adb root</code>.</li>
+      <li>Read your decimal <code>android_id</code> from GMS <code>Checkin.xml</code>.</li>
+      <li>Pause while you submit it at <code>google.com/android/uncertified/</code>.</li>
+      <li>Trigger GMS check-in, clear stale compliance caches, and run <code>adb unroot</code>.</li>`;
+    disc.innerHTML = `<strong>Notes:</strong><ul>
+      <li>Enable USB Debugging, switch Quick Settings <strong>USB Hub &rarr; USB-C</strong>, connect the Portal to Wi-Fi, and open the Play Store once beforehand so <code>Checkin.xml</code> exists.</li>
+      <li>Registration persists across GSI updates until a factory reset.</li>
+    </ul>`;
+    btn.className = "sage"; btn.textContent = "Read GSF ID & Start →";
+  } else if (mode === "extra_storage") {
+    badge.className = "badge usb"; badge.textContent = "Android 15 USB • +~2.5 GB";
+    eta.textContent = "~2–3 min";
+    title.textContent = "Extra Storage";
+    desc.textContent = "Create or remove an optional ~2.5 GB /sdcard/Extra partition in unused super space via fastbootd.";
+    optCard.classList.remove("hidden");
+    optExtra.classList.remove("hidden");
+    permCard.classList.remove("hidden");
+    document.getElementById("permCardHeading").textContent = "Readiness";
+    btn.className = "";
+    setExtraAction(optExtraAction);
+  }
+
+  renderCatalog();
+  renderSetupPermPills();
+  showView("setup");
+  if ((mode === "temp_root" || mode === "usb_apps") && preflight && preflight.sizes_stale) {
+    api("/api/refresh_sizes", "POST", { silent: true }).catch(() => {});
+  }
+}
+
+async function refreshPreflight() {
+  try {
+    preflight = await api("/api/preflight");
+    const p = preflight;
+    const minGb = p.min_disk_gb || 10;
+    document.getElementById("workDirLabel").textContent = "Workspace: " + p.work_dir;
+    const apkDirEl = document.getElementById("apkDirLabel");
+    if (apkDirEl && p.apk_dir) apkDirEl.innerHTML = `(saved in <code>${esc(p.apk_dir)}</code>)`;
+
+    const chips = [
+      statChip(p.qhen_serve ? (p.offline_airgapped ? "qhen_serve: Air-Gap Ready" : (p.offline_patched ? "qhen_serve: Rebuild Needed" : "qhen_serve: Needs Patch")) : "qhen_serve: Missing", p.offline_airgapped ? "ok" : (p.qhen_serve ? "warn" : "bad")),
+      statChip(p.exploit_repo ? "Exploit: Ready" : "Exploit: Missing", p.exploit_repo ? "ok" : "warn"),
+      statChip(p.adb_installed ? "ADB: Ready" : "ADB: Missing", p.adb_installed ? "ok" : "bad"),
+      statChip(p.fastboot_installed ? "Fastboot: Ready" : "Fastboot: Missing", p.fastboot_installed ? "ok" : "warn"),
+      statChip(p.mitmproxy_ok ? "mitmproxy: Ready" : "mitmproxy: Missing", p.mitmproxy_ok ? "ok" : "bad"),
+      statChip(p.e2fsprogs_ok ? "e2fsprogs: Ready" : "e2fsprogs: Missing", p.e2fsprogs_ok ? "ok" : "warn"),
+      ...(!p.offline_airgapped ? [statChip(p.docker_installed ? "Docker: Ready" : "Docker: Fallback Only", p.docker_installed ? "ok" : "warn")] : []),
+      statChip(p.pup_cached ? "8.0.0.pup: Cached" : "8.0.0.pup: Missing", p.pup_cached ? "ok" : "warn"),
+      statChip(p.gsi_cached ? "Android 15 GSI: Cached" : "Android 15 GSI: Missing", p.gsi_cached ? "ok" : "warn"),
+      statChip(p.decrypted_zip ? "8.0.0.zip: Ready" : "8.0.0.zip: Not Yet", p.decrypted_zip ? "ok" : "warn"),
+      statChip(p.ap_capable === true ? "Wi-Fi AP: Supported" : (p.ap_capable === false ? "Wi-Fi AP: Unsupported" : "Wi-Fi AP: Unknown"), p.ap_capable === true ? "ok" : "warn"),
+      statChip(`Free Disk: ${p.disk_free_gb} GB`, p.disk_free_gb >= minGb ? "ok" : "bad"),
+    ];
+    document.getElementById("preflightPills").innerHTML = chips.join("");
+
+    const setupReady = !!(p.offline_airgapped && p.exploit_repo && p.adb_installed && p.fastboot_installed && p.mitmproxy_ok && p.e2fsprogs_ok);
+    const cacheReady = !!((p.pup_cached || p.decrypted_zip) && p.gsi_cached && p.exploit_repo);
+    const btnSetup = document.getElementById("btnFirstSetup");
+    btnSetup.className = setupReady ? "small sage" : "small";
+    btnSetup.textContent = setupReady ? "✓ 1. Linux Setup Ready" : "1. First-Time Linux Setup (~1–2m)";
+    const btnPrep = document.getElementById("btnPrepareCache");
+    btnPrep.className = cacheReady ? "small sage" : "small";
+    btnPrep.textContent = cacheReady ? "✓ 2. Offline Cache Ready" : "2. Prepare Offline Cache (~3–6m)";
+
+    syncTestedBadges();
+    renderCredits();
+
+    const apks = p.apks || [];
+    const sizes = p.apk_sizes || {};
+    const startSel = document.getElementById("localApkStart");
+    const prevStart = startSel.value;
+    startSel.innerHTML = `<option value="">None</option>` +
+      apks.map(n => `<option value="${esc(n)}">${esc(n)} (${sizes[n] ?? "?"} MB)</option>`).join("");
+    if ([...startSel.options].some(o => o.value === prevStart)) startSel.value = prevStart;
+
+    const localSel = document.getElementById("localApkSelect");
+    const prevLocal = localSel.value;
+    localSel.innerHTML = apks.length
+      ? apks.map(n => `<option value="${esc(n)}">${esc(n)} (${sizes[n] ?? "?"} MB)</option>`).join("")
+      : `<option value="">No .apk files in apks/</option>`;
+    if ([...localSel.options].some(o => o.value === prevLocal)) localSel.value = prevLocal;
+
+    renderCatalog();
+    renderSetupPermPills();
+  } catch (e) {
+    document.getElementById("preflightPills").textContent = "Preflight error: " + e.message;
+  }
+}
+
+async function firstTimeSetup() {
+  try { await api("/api/first_setup", "POST", {}); } catch (e) { alert(e.message); }
+}
+
+async function prepareCache() {
+  try { await api("/api/prepare_cache", "POST", {}); } catch (e) { alert(e.message); }
+}
+
+async function cancelPrep() {
+  try { await api("/api/cancel_prep", "POST", {}); } catch (e) { alert(e.message); }
+}
+
+async function refreshLiveSizes() {
+  try { await api("/api/refresh_sizes", "POST", {}); } catch (e) { alert(e.message); }
+}
+
+async function cacheSingleApp(appId, force=false) {
+  try { await api("/api/cache_apps", "POST", { app_ids: [appId], force }); } catch (e) { alert(e.message); }
+}
+
+async function cacheSelectedApps() {
+  const ids = [...selectedAppIds];
+  if (!ids.length) { alert("Check at least one app first."); return; }
+  try { await api("/api/cache_apps", "POST", { app_ids: ids }); } catch (e) { alert(e.message); }
+}
+
+async function uploadLocalApk(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const btn = document.getElementById("btnAddApk");
+  const origTxt = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Adding...";
+  try {
+    const resp = await fetch("/api/upload_apk?name=" + encodeURIComponent(file.name), {
+      method: "POST",
+      headers: { "X-Qhen-Token": TOKEN },
+      body: file,
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || ("HTTP " + resp.status));
+    await refreshPreflight();
+    const sel = document.getElementById("localApkStart");
+    if (sel && data.filename) {
+      sel.value = data.filename;
+      updateStorageBudget();
+    }
+  } catch (e) {
+    alert("Could not add APK: " + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origTxt;
+    input.value = "";
+  }
+}
+
+async function launchConfiguredMode() {
+  if (!setupMode) return;
+  const payload = { mode: setupMode, options: {} };
+  if (setupMode === "temp_root" || setupMode === "usb_apps") {
+    payload.apk_ids = [...selectedAppIds];
+    payload.local_apk = document.getElementById("localApkStart").value;
+    if (setupMode === "usb_apps" && payload.apk_ids.length === 0 && !payload.local_apk) {
+      alert("Select at least one app (or local .apk) to install first.");
+      return;
+    }
+  }
+  if (setupMode === "safe_update_600") {
+    payload.options.use_proxy = (optSafeUpdateConn !== "ap");
+  }
+  if (setupMode === "temp_root" || setupMode === "unlock") {
+    payload.options.use_proxy = !!optUseProxy;
+  }
+  if (setupMode === "update") {
+    payload.options.update_method = optUpdateMethod;
+  }
+  if (setupMode === "extra_storage") {
+    payload.options.extra_action = optExtraAction;
+  }
+  logCursor = 0;
+  document.getElementById("logBox").innerHTML = "";
+  document.getElementById("gateAck").checked = false;
+  try {
+    await api("/api/start", "POST", payload);
+    showView("session");
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+async function copyGsfId() {
+  const txt = document.getElementById("gsfIdText").textContent;
+  try {
+    await navigator.clipboard.writeText(txt);
+    alert("GSF ID copied to clipboard.");
+  } catch {
+    alert("Select the GSF ID and press Ctrl+C.");
+  }
+}
+
+async function applyPlayProtect() {
+  try { await api("/api/play_protect_apply", "POST", {}); } catch (e) { alert(e.message); }
+}
+
+async function stopAll() {
+  try { await api("/api/stop", "POST", {}); } catch (e) { alert(e.message); }
+}
+
+function syncGateBtn() {
+  const blocked = document.getElementById("unlockGate").dataset.blocked === "1";
+  document.getElementById("btnConfirmUnlock").disabled = blocked || !document.getElementById("gateAck").checked;
+}
+
+async function unlockDecision(proceed) {
+  try { await api("/api/unlock_decision", "POST", { proceed }); } catch (e) { alert(e.message); }
+}
+
+async function tempRootAction(action) {
+  let target = "";
+  if (action === "install_apk") target = document.getElementById("localApkSelect").value;
+  if (action === "launch_pkg") target = document.getElementById("installedPkgSelect").value;
+  try { await api("/api/temp_root_action", "POST", { action, target }); } catch (e) { alert(e.message); }
+}
+
+async function copyLog() {
+  const text = document.getElementById("logBox").innerText;
+  try {
+    await navigator.clipboard.writeText(text);
+    alert("Log copied to clipboard.");
+  } catch {
+    alert("Select text in the log box and press Ctrl+C.");
+  }
+}
+
+function jumpLogLatest() {
+  const box = document.getElementById("logBox");
+  box.scrollTop = box.scrollHeight;
+  document.getElementById("btnJumpLatest").classList.add("hidden");
+}
+
+document.getElementById("logBox").addEventListener("scroll", () => {
+  const box = document.getElementById("logBox");
+  const atBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) <= 36;
+  if (atBottom) document.getElementById("btnJumpLatest").classList.add("hidden");
+});
+
+function syncPrepBar(elId, msg, tone, busy) {
+  const bar = document.getElementById(elId);
+  if (!bar) return;
+  if (msg) {
+    bar.classList.remove("hidden");
+    bar.className = "prep-bar " + (tone || "info");
+    const txtEl = bar.querySelector(".prep-text");
+    txtEl.textContent = msg;
+    txtEl.title = msg;
+    bar.querySelector(".prep-cancel").classList.toggle("hidden", !busy);
+  } else {
+    bar.classList.add("hidden");
+  }
+}
+
+async function pollState() {
+  try {
+    const s = await api("/api/state?since=" + logCursor);
+
+    syncPrepBar("prepBarHome", s.prep_msg, s.prep_tone, s.prep_busy);
+    syncPrepBar("prepBarSetup", s.prep_msg, s.prep_tone, s.prep_busy);
+    document.getElementById("btnFirstSetup").disabled = !!s.prep_busy;
+    document.getElementById("btnPrepareCache").disabled = !!s.prep_busy;
+    const btnCache = document.getElementById("btnCacheChecked");
+    if (btnCache) btnCache.disabled = !!s.prep_busy;
+    const btnSizes = document.getElementById("btnRefreshSizes");
+    if (btnSizes) btnSizes.disabled = !!s.prep_busy;
+
+    if ((lastPrepBusy && !s.prep_busy) || (lastSizesBusy && !s.sizes_busy)) {
+      refreshPreflight();
+    }
+    lastPrepBusy = !!s.prep_busy;
+    lastSizesBusy = !!s.sizes_busy;
+
+    const active = ["running", "waiting_portal", "confirm_unlock", "temp_root_ready", "waiting_sideload", "play_protect_wait"].includes(s.status);
+    document.getElementById("resumeSessionWrap").classList.toggle("hidden", !active);
+
+    document.getElementById("sessTitle").textContent = s.mode_title || "Active Session";
+    document.getElementById("sessEstimate").textContent = "Est. " + (s.mode_estimate || "--");
+    document.getElementById("sessElapsed").textContent = "Elapsed: " + fmtElapsed(s.elapsed_sec || 0);
+    document.getElementById("sessRisk").textContent = s.mode_risk || "";
+
+    const freeEl = document.getElementById("sessFreeSpace");
+    if (s.portal_free_mb != null) {
+      freeEl.classList.remove("hidden");
+      freeEl.className = "stat " + (s.portal_free_mb < 500 ? "warn" : "ok");
+      document.getElementById("sessFreeText").textContent = "Portal Free: " + s.portal_free_mb + " MB";
+    } else {
+      freeEl.classList.add("hidden");
+    }
+
+    const progEl = document.getElementById("liveProgBox");
+    if (s.live_progress) {
+      progEl.classList.remove("hidden");
+      const txtEl = document.getElementById("liveProgText");
+      txtEl.textContent = "Live progress: " + s.live_progress;
+      txtEl.title = s.live_progress;
+      const pctMatch = String(s.live_progress).match(/(\d+(?:\.\d+)?)\s*%/);
+      const trackEl = document.getElementById("liveProgTrack");
+      const fillEl = document.getElementById("liveProgFill");
+      if (pctMatch) {
+        const pct = Math.max(0, Math.min(100, parseFloat(pctMatch[1])));
+        trackEl.classList.remove("hidden");
+        fillEl.style.width = pct.toFixed(1) + "%";
+      } else {
+        trackEl.classList.add("hidden");
+      }
+    } else {
+      progEl.classList.add("hidden");
+    }
+
+    const stopBtn = document.getElementById("btnStopSession");
+    stopBtn.classList.toggle("hidden", !active);
+    if (s.mode === "safe_update_600") {
+      stopBtn.textContent = s.use_proxy ? "Stop Proxy / Done" : "Stop Hotspot / Done";
+    } else if (s.mode === "temp_root" || s.mode === "unlock") {
+      stopBtn.textContent = s.use_proxy ? "Stop Proxy / Cancel" : "Stop Hotspot / Cancel";
+    } else {
+      stopBtn.textContent = "Cancel";
+    }
+    document.getElementById("btnBackHome").classList.toggle("hidden", active);
+    document.getElementById("statusLabel").textContent = "Status: " + s.status + (s.portal_ip ? (" (" + s.portal_ip + ")") : "");
+
+    const b = document.getElementById("bannerBox");
+    b.className = "banner " + (s.banner.tone || "info");
+    document.getElementById("bannerTitle").textContent = s.banner.title;
+    document.getElementById("bannerMsg").textContent = s.banner.message;
+
+    document.getElementById("milestoneRow").innerHTML = (s.milestones || [])
+      .map(m => `<div class="step ${esc(m.state)}"><span>${esc(m.label)}</span><span class="seta">${esc(m.eta || "")}</span></div>`).join("");
+
+    const trBox = document.getElementById("tempRootBox");
+    if (s.status === "temp_root_ready") {
+      trBox.classList.remove("hidden");
+      document.getElementById("trIp").textContent = s.portal_ip || "connected";
+      const pkgSel = document.getElementById("installedPkgSelect");
+      const curPkg = pkgSel.value;
+      pkgSel.innerHTML = (s.installed_pkgs || []).length
+        ? s.installed_pkgs.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("")
+        : `<option value="">No 3rd-party apps installed yet</option>`;
+      if ([...pkgSel.options].some(o => o.value === curPkg)) pkgSel.value = curPkg;
+    } else {
+      trBox.classList.add("hidden");
+    }
+
+    const ppBox = document.getElementById("playProtectBox");
+    if (s.status === "play_protect_wait") {
+      ppBox.classList.remove("hidden");
+      document.getElementById("gsfIdText").textContent = s.gsf_id || "-";
+    } else {
+      ppBox.classList.add("hidden");
+    }
+
+    const gate = document.getElementById("unlockGate");
+    if (s.status === "confirm_unlock") {
+      gate.classList.remove("hidden");
+      gate.dataset.blocked = s.unlock_blocked ? "1" : "0";
+      const modelTxt = s.vendor_device && s.vendor_device !== "unknown"
+        ? `${s.model || "unknown"} (vendor: ${s.vendor_device})`
+        : (s.model || "unknown");
+      document.getElementById("gateModel").textContent = modelTxt;
+      document.getElementById("gateBat").textContent = s.battery || "unknown";
+      const dryEl = document.getElementById("gateDryRun");
+      dryEl.textContent = s.dry_run_ok ? "Passed (16 GB verified)" : "Failed / Blocked";
+      dryEl.style.color = s.dry_run_ok ? "#86efac" : "#fca5a5";
+      const blk = document.getElementById("gateBlockBox");
+      if (s.unlock_blocked) {
+        blk.classList.remove("hidden");
+        blk.innerHTML = "<strong>AUTOMATICALLY BLOCKED FOR SAFETY:</strong><br>" + s.unlock_block_reasons.map(esc).join("<br>");
+        document.getElementById("gateCheckLabel").classList.add("hidden");
+      } else {
+        blk.classList.add("hidden");
+        document.getElementById("gateCheckLabel").classList.remove("hidden");
+      }
+      syncGateBtn();
+    } else {
+      gate.classList.add("hidden");
+    }
+
+    if (s.logs && s.logs.length) {
+      const box = document.getElementById("logBox");
+      const wasAtBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) <= 36;
+      for (const item of s.logs) {
+        const div = document.createElement("div");
+        div.className = "log-line log-" + (item.level || "live");
+        div.textContent = `[${item.ts}] ${item.text}`;
+        box.appendChild(div);
+      }
+      if (wasAtBottom) {
+        box.scrollTop = box.scrollHeight;
+        document.getElementById("btnJumpLatest").classList.add("hidden");
+      } else {
+        document.getElementById("btnJumpLatest").classList.remove("hidden");
+      }
+      logCursor = s.log_next;
+    }
+  } catch (e) {
+    // Ignore transient poll errors
+  }
+}
+
+refreshPreflight();
+pollState();
+setInterval(pollState, 1000);
+</script>
+</body>
+</html>
+"""
+
+
+class WizardHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        return
+
+    def _send_json(self, code, payload):
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _require_token(self):
+        if self.headers.get("X-Qhen-Token") != SESSION_TOKEN:
+            self._send_json(403, {"error": "Invalid session token."})
+            return False
+        return True
+
+    def _read_json(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0:
+            return {}
+        return json.loads(self.rfile.read(length).decode("utf-8"))
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/":
+            page = HTML_PAGE.replace("__TOKEN__", SESSION_TOKEN).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(page)))
+            self.end_headers()
+            self.wfile.write(page)
+        elif parsed.path == "/api/preflight":
+            self._send_json(200, check_preflight())
+        elif parsed.path == "/api/state":
+            qs = urllib.parse.parse_qs(parsed.query)
+            since = int(qs.get("since", ["0"])[0])
+            self._send_json(200, ENGINE.snapshot(since=since))
+        else:
+            self._send_json(404, {"error": "Not found"})
+
+    def do_POST(self):
+        if not self._require_token():
+            return
+        parsed = urllib.parse.urlparse(self.path)
+        try:
+            if parsed.path == "/api/upload_apk":
+                qs = urllib.parse.parse_qs(parsed.query)
+                raw_name = (qs.get("name", [""])[0] or "").strip()
+                safe_name = pathlib.Path(raw_name).name
+                if (
+                    not safe_name
+                    or safe_name in (".", "..")
+                    or not safe_name.lower().endswith(".apk")
+                    or not re.fullmatch(r"[A-Za-z0-9._ +()-]+", safe_name)
+                ):
+                    raise RuntimeError("Invalid APK filename. Choose a valid .apk file.")
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                if length < 100 or length > 1_600_000_000:
+                    raise RuntimeError("APK file size is out of supported range.")
+                APK_DIR.mkdir(parents=True, exist_ok=True)
+                dest = APK_DIR / safe_name
+                tmp = dest.with_suffix(dest.suffix + ".part")
+                remaining = length
+                first_chunk = b""
+                try:
+                    with tmp.open("wb") as out:
+                        while remaining > 0:
+                            chunk = self.rfile.read(min(1024 * 128, remaining))
+                            if not chunk:
+                                break
+                            if not first_chunk:
+                                first_chunk = chunk[:4]
+                            out.write(chunk)
+                            remaining -= len(chunk)
+                    if remaining != 0 or not first_chunk.startswith(b"PK\x03\x04") or not zipfile.is_zipfile(tmp):
+                        raise RuntimeError("Selected file does not look like a valid .apk archive.")
+                    tmp.replace(dest)
+                except Exception:
+                    tmp.unlink(missing_ok=True)
+                    raise
+                self._send_json(200, {
+                    "ok": True,
+                    "filename": safe_name,
+                    "size_mb": round(dest.stat().st_size / (1024 * 1024), 1),
+                })
+                return
+
+            body = self._read_json()
+            if parsed.path == "/api/first_setup":
+                ENGINE.start_first_time_setup_async()
+                self._send_json(200, {"ok": True})
+            elif parsed.path == "/api/prepare_cache":
+                ENGINE.start_prepare_cache_async()
+                self._send_json(200, {"ok": True})
+            elif parsed.path == "/api/cancel_prep":
+                ENGINE.cancel_prep()
+                self._send_json(200, {"ok": True})
+            elif parsed.path == "/api/refresh_sizes":
+                ENGINE.start_refresh_sizes_async(silent=bool(body.get("silent", False)))
+                self._send_json(200, {"ok": True})
+            elif parsed.path == "/api/cache_apps":
+                ENGINE.start_cache_apps_async(body.get("app_ids", []), force=bool(body.get("force", False)))
+                self._send_json(200, {"ok": True})
+            elif parsed.path == "/api/start":
+                ENGINE.start_mode(
+                    body.get("mode", ""),
+                    apk_ids=body.get("apk_ids", []),
+                    local_apk=body.get("local_apk", ""),
+                    options=body.get("options") or {},
+                )
+                self._send_json(200, {"ok": True})
+            elif parsed.path == "/api/play_protect_apply":
+                if ENGINE.status != "play_protect_wait":
+                    raise RuntimeError("Not currently waiting for Play Protect registration.")
+                ENGINE.play_protect_event.set()
+                self._send_json(200, {"ok": True})
+            elif parsed.path == "/api/stop":
+                ENGINE.stop_all()
+                self._send_json(200, {"ok": True})
+            elif parsed.path == "/api/unlock_decision":
+                if ENGINE.status != "confirm_unlock":
+                    raise RuntimeError("Not currently at the Step 7 unlock gate.")
+                ENGINE.unlock_approved = bool(body.get("proceed")) and not ENGINE.unlock_blocked
+                ENGINE.unlock_event.set()
+                self._send_json(200, {"ok": True})
+            elif parsed.path == "/api/temp_root_action":
+                if ENGINE.status != "temp_root_ready":
+                    raise RuntimeError("Temporary Root session is not active.")
+                action = body.get("action")
+                target = body.get("target", "")
+                if action == "install_apk":
+                    if not target:
+                        raise RuntimeError("Select an APK file first.")
+                    threading.Thread(target=ENGINE.install_and_launch_apk, args=(APK_DIR / target,), daemon=True).start()
+                elif action == "launch_pkg":
+                    if not target:
+                        raise RuntimeError("Select an installed app first.")
+                    threading.Thread(target=ENGINE.launch_pkg, args=(target,), daemon=True).start()
+                elif action == "refresh_pkgs":
+                    ENGINE.list_third_party_pkgs()
+                self._send_json(200, {"ok": True})
+            else:
+                self._send_json(404, {"error": "Not found"})
+        except Exception as exc:
+            self._send_json(400, {"error": str(exc)})
+
+
+def start_sudo_keepalive():
+    def _loop():
+        while True:
+            time.sleep(240)
+            subprocess.run(["sudo", "-n", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    threading.Thread(target=_loop, daemon=True).start()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="PortALL — PlayStation Portal Local Web Wizard")
+    parser.add_argument("--port", type=int, default=8765, help="Localhost port (default: 8765)")
+    parser.add_argument(
+        "--work-dir",
+        default=str(DEFAULT_WORK),
+        help="Workspace folder (use an empty path to test the brand-new user flow)",
+    )
+    parser.add_argument("--no-sudo", action="store_true", help="Preview UI without authenticating sudo")
+    parser.add_argument("--no-browser", action="store_true", help="Do not auto-open the web browser")
+    parser.add_argument("--iface", default=None, help="Optional Wi-Fi interface name passed to qhen_serve -i <iface>")
+    args = parser.parse_args()
+
+    set_work_dir(args.work_dir)
+
+    if not args.no_sudo:
+        if subprocess.run(["sudo", "-n", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+            print("Authenticating sudo once so PortALL can install tools or start/stop the Q-HEN Wi-Fi AP cleanly...")
+            if subprocess.run(["sudo", "-v"]).returncode != 0:
+                print("sudo authentication failed. Use --no-sudo to preview the UI only.")
+                sys.exit(1)
+        start_sudo_keepalive()
+
+    global ENGINE
+    ENGINE = WizardEngine(no_sudo=args.no_sudo, iface=args.iface)
+    atexit.register(ENGINE.stop_qserve)
+
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), WizardHandler)
+
+    def _handle_sig(_sig, _frame):
+        ENGINE.cancel_prep()
+        ENGINE.stop_qserve()
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, _handle_sig)
+    signal.signal(signal.SIGTERM, _handle_sig)
+
+    url = f"http://127.0.0.1:{args.port}"
+    print(f"\nPortALL running at {url}")
+    print(f"Workspace: {WORK_DIR}")
+    print("Press Ctrl+C in this terminal to shut down.\n")
+    if not args.no_browser:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
