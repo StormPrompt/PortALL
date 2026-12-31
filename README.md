@@ -16,7 +16,7 @@ PortALL wraps [TheOfficialFloW/Q-HEN](https://github.com/TheOfficialFloW/Q-HEN) 
 > - **Supported hardware ONLY:** Original **16 GB** PlayStation Portal (`CFI-Y1000`, `CFI-Y1001`, `CFI-Y1016`) on stock firmware **`6.0.0`–`7.3.0`** (factory `<6.0.0` devices must safely update to `6.0.0` via Q-HEN's proxy first — never connect to unproxied Wi-Fi).
 > - **128 GB models (`CFI-Y2100`, `CFI-Y2105`, `CFIJ-18100`) are UNSUPPORTED and will brick.** PortALL automatically detects and hard-blocks them at the Safety Gate.
 > - **No Sony firmware, keys, or paid APKs are bundled.** All upstream binaries, firmware, GSIs, and open-source APKs download directly from their original authors' servers so creators keep full credit and download counts.
-> - **LLM-Assisted Development:** PortALL's Python wrapper, web UI, and docs were built with LLM assistance and verified via a 21-test local simulator plus real-hardware testing on a Linux Mint 27 Live USB (`7.3.0` Portal). All underlying exploit, bootloader unlock, and Android 15 GSI binaries come directly from upstream [Q-HEN](https://github.com/TheOfficialFloW/Q-HEN) (SHA-256 verified) and [psportal-6.0.0-root](https://github.com/milh0usec/psportal-6.0.0-root).
+> - **LLM-Assisted Development:** PortALL's Python wrapper, web UI, and docs were built with LLM assistance and verified via a 24-test local simulator plus real-hardware testing on a Linux Mint 27 Live USB (`7.3.0` Portal). All underlying exploit, bootloader unlock, and Android 15 GSI binaries come directly from upstream [Q-HEN](https://github.com/TheOfficialFloW/Q-HEN) (SHA-256 verified) and [psportal-6.0.0-root](https://github.com/milh0usec/psportal-6.0.0-root).
 
 ---
 
@@ -74,7 +74,7 @@ python3 portall.py --port 8765 --no-browser   # Custom port / don't auto-open br
 | Feature | Type | Status | Summary |
 | :--- | :--- | :--- | :--- |
 | **Safe Update to 6.0.0** | Stock `<6.0.0` • Online Proxy | **Untested** | Optional first step for factory-sealed Portals below `6.0.0` (skip if already `6.0.0–7.3.0`). Runs `qhen_serve` online (`--proxy` recommended, or Wi-Fi AP) capped at `6.0.0` while blocking `8.0.0+` and confirming `Fetching info.json` before you tap Download. |
-| **Temporary Root** | Stock `6.0.0–7.3.0` • RAM-Only | **Tested** | qLiteOut-style zero-brick-risk temporary root over offline `PortALL` Wi-Fi AP (or optional LAN Proxy). Built-in Wi-Fi app installer & launcher; rebooting returns straight to stock. |
+| **Temporary Root** | Stock `6.0.0–7.3.0` • RAM-Only | **Tested** | qLiteOut-style zero-brick-risk temporary root over offline `PortALL` Wi-Fi AP (or optional LAN Proxy). Built-in Wi-Fi app installer & launcher plus optional [qRemoteLan](https://github.com/hydraxis0/qRemoteLan) native LAN Remote Play bridge; rebooting returns straight to stock. |
 | **Permanent Unlock** | Stock `6.0.0–7.3.0` • Bootloader | **Untested*** | Offline `8.0.0.pup` decrypt via `adb reverse`, automatic model & battery (`≥60%`) interlock + `qhen_unlock --dry-run` preflight at the mandatory Step 7 Safety Gate, bootloader unlock, Android 15 GSI build, and USB Recovery sideload. |
 | **Install Apps** | Android 15 • USB | **Untested** | Batch-install free open-source Remote Play clients & Portal tools (PeaSyo, Chiaki-ng Android Extended, PS5Upload, Moonlight, Artemis, Better xCloud, F-Droid, Obtainium, Portal Launcher) or custom local `.apk` files onto Android 15 with a Portal storage budget tracker (`~6.3 GB`, up to `~8.8 GB` with `/sdcard/Extra`). |
 | **Update Android 15** | Android 15 • USB | **Untested** | **Fastbootd Quick Update** (`--gsi --images` — flashes only `system` & `vbmeta_system`, preserves `/sdcard/Extra` & user data) or **Full Recovery OTA** (`--gsi --no-wipe`). |
@@ -160,6 +160,7 @@ PortALL is strictly a local GUI wrapper — all credit for the exploits, bootloa
 - **[Q-HEN](https://github.com/TheOfficialFloW/Q-HEN)** & **[Mesa Turnip Adreno 610 Driver](https://github.com/TheOfficialFloW/mesa/releases/latest)** — TheOfficialFloW
 - **[psportal-6.0.0-root](https://github.com/milh0usec/psportal-6.0.0-root)** — milh0usec
 - **[qLiteOut](https://codeberg.org/Sy1ens/qLiteOut)** — sy1ens & redmoneydash
+- **[qRemoteLan](https://github.com/hydraxis0/qRemoteLan)** — hydraxis0
 - **Free & Open-Source Apps** (fetched directly from each author's official release page):
   - [PeaSyo](https://github.com/Geocld/PeaSyo-rs) by Geocld
   - [Chiaki-ng Android Extended](https://github.com/SalamiTheMan/chiaki-ng-android-extended) by SalamiTheMan

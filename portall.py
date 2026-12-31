@@ -8,6 +8,8 @@ import argparse
 import atexit
 import functools
 import hashlib
+import importlib.util
+import ipaddress
 import json
 import os
 import pathlib
@@ -37,6 +39,8 @@ CACHE_DIR = WORK_DIR / "offline-cache"
 APK_DIR = WORK_DIR / "apks"
 META_FILE = WORK_DIR / "apk_meta.json"
 DECRYPTED_ZIP = QHEN_DIR / "PS_Portal_remote_player_8.0.0.zip"
+QREMOTELAN_DIR = WORK_DIR / "qRemoteLan"
+QREMOTELAN_META = QREMOTELAN_DIR / ".portall_tag"
 SESSION_TOKEN = secrets.token_hex(16)
 
 MIN_DISK_GB = 10
@@ -63,6 +67,8 @@ QHEN_EXEC_BINS = (
     "qhen_init",
     "qhen_unlock_init",
 )
+QREMOTELAN_REPO = "hydraxis0/qRemoteLan"
+QREMOTELAN_RELEASE_API = f"https://api.github.com/repos/{QREMOTELAN_REPO}/releases/latest"
 GSI_EXTENSIONS = (".zip", ".img", ".xz")
 PUP_800_URL = (
     "http://dwc.dl.playstation.net/dwc/prod/M1zrjgm2VFNiAdesQ9RJWXY5ILZkhE0o/"
@@ -83,6 +89,12 @@ MODE_META = {
         "estimate": "~3–5 min",
         "risk": "Zero Brick Risk • Reverts on Reboot",
         "tested": True,
+    },
+    "qremotelan": {
+        "title": "qRemoteLan (Native LAN Bridge)",
+        "estimate": "~30–60 sec",
+        "risk": "RAM-Only • Native LAN Remote Play",
+        "tested": False,
     },
     "unlock": {
         "title": "Permanent Unlock",
@@ -261,6 +273,7 @@ CORE_CREDITS = [
     {"name": "Mesa Turnip Adreno 610 Driver (Emulators)", "author": "TheOfficialFloW", "url": "https://github.com/TheOfficialFloW/mesa/releases/latest"},
     {"name": "qLiteOut (Original Temp Root Research)", "author": "sy1ens & redmoneydash", "url": "https://codeberg.org/Sy1ens/qLiteOut"},
     {"name": "psportal-6.0.0-root (6.0.0–7.3.0 Exploit)", "author": "milh0usec", "url": "https://github.com/milh0usec/psportal-6.0.0-root"},
+    {"name": "qRemoteLan (Native LAN Remote Play Bridge)", "author": "hydraxis0", "url": "https://github.com/hydraxis0/qRemoteLan"},
 ]
 
 PORTAL_LOCKED_HTML = """<!DOCTYPE html>
@@ -354,13 +367,15 @@ PORTAL_INJECT_SCRIPT = r"""<script>
 
 
 def set_work_dir(path_str):
-    global WORK_DIR, QHEN_DIR, CACHE_DIR, APK_DIR, META_FILE, DECRYPTED_ZIP
+    global WORK_DIR, QHEN_DIR, CACHE_DIR, APK_DIR, META_FILE, DECRYPTED_ZIP, QREMOTELAN_DIR, QREMOTELAN_META
     WORK_DIR = pathlib.Path(path_str).expanduser().resolve()
     QHEN_DIR = WORK_DIR / "Q-HEN"
     CACHE_DIR = WORK_DIR / "offline-cache"
     APK_DIR = WORK_DIR / "apks"
     META_FILE = WORK_DIR / "apk_meta.json"
     DECRYPTED_ZIP = QHEN_DIR / "PS_Portal_remote_player_8.0.0.zip"
+    QREMOTELAN_DIR = WORK_DIR / "qRemoteLan"
+    QREMOTELAN_META = QREMOTELAN_DIR / ".portall_tag"
 
 
 def resolve_qhen_bin(name):
@@ -426,6 +441,93 @@ def extract_qhen_archive(archive_path, dest_dir):
             p = sub_dir / bin_name
             if p.is_file():
                 p.chmod(p.stat().st_mode | 0o755)
+
+
+def extract_qremotelan_zip(zip_path, dest_dir):
+    """Safely extract qRemoteLan release zip, stripping a single wrapper folder if present."""
+    zip_path = pathlib.Path(zip_path)
+    dest_dir = pathlib.Path(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_resolved = dest_dir.resolve()
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        entries = zf.infolist()
+        top_dirs = set()
+        has_root_script = False
+        for info in entries:
+            parts = pathlib.PurePosixPath(info.filename).parts
+            if not parts:
+                continue
+            if info.filename == "qremotelan.py":
+                has_root_script = True
+            top_dirs.add(parts[0])
+        strip_prefix = ""
+        if not has_root_script and len(top_dirs) == 1:
+            only_top = next(iter(top_dirs))
+            if any(info.filename == f"{only_top}/qremotelan.py" for info in entries):
+                strip_prefix = only_top + "/"
+
+        validated = []
+        for info in entries:
+            rel = info.filename
+            if strip_prefix:
+                if rel == strip_prefix or rel == strip_prefix.rstrip("/"):
+                    continue
+                if rel.startswith(strip_prefix):
+                    rel = rel[len(strip_prefix):]
+            if not rel:
+                continue
+            target = (dest_dir / rel).resolve()
+            if dest_resolved not in target.parents and target != dest_resolved:
+                raise RuntimeError(f"Unsafe path in {zip_path.name}: {info.filename}")
+            mode = (info.external_attr >> 16) & 0o177777
+            if stat.S_ISLNK(mode):
+                raise RuntimeError(f"Unsafe symlink in {zip_path.name}: {info.filename}")
+            validated.append((info, target))
+
+        for info, target in validated:
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src, target.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+            perm = (info.external_attr >> 16) & 0o777
+            if perm:
+                target.chmod(perm)
+
+
+def resolve_qremotelan_script():
+    script = QREMOTELAN_DIR / "qremotelan.py"
+    return script if script.is_file() else None
+
+
+def qremotelan_status():
+    script = resolve_qremotelan_script()
+    tag = ""
+    if QREMOTELAN_META.is_file():
+        try:
+            tag = QREMOTELAN_META.read_text(encoding="utf-8").strip()
+        except OSError:
+            tag = ""
+    cache_dir = QREMOTELAN_DIR / ".cache"
+    frida_cached = False
+    if cache_dir.is_dir():
+        try:
+            frida_cached = any(
+                p.is_file() and p.name.startswith("frida-server") and not p.name.endswith(".part")
+                for p in cache_dir.iterdir()
+            )
+        except OSError:
+            frida_cached = False
+    venv_ready = (QREMOTELAN_DIR / ".venv/bin/python").is_file() or (QREMOTELAN_DIR / ".venv/bin/python3").is_file()
+    return {
+        "installed": bool(script),
+        "tag": tag,
+        "frida_cached": frida_cached,
+        "venv_ready": venv_ready,
+        "dir": str(QREMOTELAN_DIR),
+    }
 
 
 def load_apk_meta():
@@ -610,6 +712,7 @@ def check_preflight():
         "mode_meta": MODE_META,
         "portal_usable_mb": PORTAL_USABLE_MB,
         "install_expansion": INSTALL_EXPANSION,
+        "qremotelan": qremotelan_status(),
     }
 
 
@@ -947,6 +1050,7 @@ class WizardEngine:
         self.prep_busy = False
         self.prep_tone = "info"
         self.prep_msg = ""
+        self.qremotelan_busy = False
         self.reset_state()
 
     def reset_state(self):
@@ -1061,6 +1165,7 @@ class WizardEngine:
                 "prep_msg": self.prep_msg,
                 "prep_tone": self.prep_tone,
                 "sizes_busy": self.sizes_busy,
+                "qremotelan_busy": self.qremotelan_busy,
                 "logs": logs_slice,
                 "log_next": len(self.logs),
             }
@@ -1496,6 +1601,8 @@ class WizardEngine:
                 ]:
                     if not has_host_bin(bin_name) and pkg not in needed:
                         needed.append(pkg)
+                if importlib.util.find_spec("ensurepip") is None and "python3-venv" not in needed:
+                    needed.append("python3-venv")
 
                 if needed:
                     if self.no_sudo:
@@ -1568,76 +1675,7 @@ class WizardEngine:
 
                 self.set_prep(True, "Applying hardened offline AP patch to qhen_serve (ap.rs & mitm.rs)...", "info")
                 apply_offline_patch_to_qhen(QHEN_DIR)
-
-                qserve_bin = resolve_qhen_bin("qhen_serve")
-                qbytes = qserve_bin.read_bytes() if qserve_bin else b""
-                needs_build = (not qserve_bin) or (b"QHEN_OFFLINE" not in qbytes) or (b"Offline blocked upstream" not in qbytes)
-                if needs_build:
-                    cargo_bin = find_modern_cargo()
-                    if not cargo_bin:
-                        rustup_sh = WORK_DIR / "rustup-init.sh"
-                        try:
-                            self._download_file(
-                                "https://sh.rustup.rs",
-                                rustup_sh,
-                                label="Rust 1.85+ installer (rustup)",
-                                check_prep_cancel=True,
-                                min_bytes=1_000,
-                            )
-                            self._run_prep_cmd(
-                                [
-                                    "sh",
-                                    str(rustup_sh),
-                                    "-y",
-                                    "--profile",
-                                    "minimal",
-                                    "--default-toolchain",
-                                    "stable",
-                                    "--no-modify-path",
-                                ],
-                                label="Installing minimal Rust stable toolchain (~30–60s)",
-                            )
-                        finally:
-                            rustup_sh.unlink(missing_ok=True)
-                        cargo_bin = find_modern_cargo()
-
-                    built_fast = False
-                    if cargo_bin:
-                        cargo_dir = str(pathlib.Path(cargo_bin).parent)
-                        cargo_env = {"PATH": f"{cargo_dir}:{os.environ.get('PATH', '')}"}
-                        try:
-                            self._run_prep_cmd(
-                                [cargo_bin, "build", "--release", "-p", "qhen_serve"],
-                                cwd=QHEN_DIR,
-                                env=cargo_env,
-                                label="Building offline-patched qhen_serve (~15–45s)",
-                            )
-                            rel_bin = QHEN_DIR / "target/release/qhen_serve"
-                            if rel_bin.is_file():
-                                dst_bin = QHEN_DIR / "build/host/qhen_serve"
-                                dst_bin.parent.mkdir(parents=True, exist_ok=True)
-                                shutil.copy2(rel_bin, dst_bin)
-                                dst_bin.chmod(0o755)
-                                shutil.rmtree(QHEN_DIR / "target", ignore_errors=True)
-                                built_fast = True
-                        except PrepCancelled:
-                            raise
-                        except Exception as cargo_exc:
-                            if not shutil.which("docker"):
-                                raise RuntimeError(f"Building qhen_serve with cargo failed: {cargo_exc}")
-
-                    if not built_fast:
-                        docker_cmd = ["docker"]
-                        if subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
-                            if self.no_sudo:
-                                raise RuntimeError("Docker requires sudo. Restart PortALL without --no-sudo to build Q-HEN.")
-                            docker_cmd = ["sudo", "-n", "docker"]
-                        self._run_prep_cmd(
-                            [*docker_cmd, "build", "--target", "export", "-o", ".", "."],
-                            cwd=QHEN_DIR,
-                            env={"DOCKER_BUILDKIT": "1"},
-                            label="Compiling Q-HEN binaries in Docker (~5–10 min fallback)",
-                        )
+                self._build_offline_qhen_serve(force=False)
 
                 self.set_prep(False, "First-time Linux setup complete! Next, click '2. Prepare Offline Cache' for offline Android 15 files.", "ok")
             except PrepCancelled:
@@ -1647,6 +1685,350 @@ class WizardEngine:
 
         self.prep_thread = threading.Thread(target=_job, daemon=True)
         self.prep_thread.start()
+
+    def _build_offline_qhen_serve(self, force=False):
+        qserve_bin = resolve_qhen_bin("qhen_serve")
+        qbytes = qserve_bin.read_bytes() if qserve_bin else b""
+        needs_build = force or (not qserve_bin) or (b"QHEN_OFFLINE" not in qbytes) or (b"Offline blocked upstream" not in qbytes)
+        if not needs_build:
+            return
+        cargo_bin = find_modern_cargo()
+        if not cargo_bin:
+            rustup_sh = WORK_DIR / "rustup-init.sh"
+            try:
+                self._download_file(
+                    "https://sh.rustup.rs",
+                    rustup_sh,
+                    label="Rust 1.85+ installer (rustup)",
+                    check_prep_cancel=True,
+                    min_bytes=1_000,
+                )
+                self._run_prep_cmd(
+                    [
+                        "sh",
+                        str(rustup_sh),
+                        "-y",
+                        "--profile",
+                        "minimal",
+                        "--default-toolchain",
+                        "stable",
+                        "--no-modify-path",
+                    ],
+                    label="Installing minimal Rust stable toolchain (~30–60s)",
+                )
+            finally:
+                rustup_sh.unlink(missing_ok=True)
+            cargo_bin = find_modern_cargo()
+
+        built_fast = False
+        if cargo_bin:
+            cargo_dir = str(pathlib.Path(cargo_bin).parent)
+            cargo_env = {"PATH": f"{cargo_dir}:{os.environ.get('PATH', '')}"}
+            try:
+                self._run_prep_cmd(
+                    [cargo_bin, "build", "--release", "-p", "qhen_serve"],
+                    cwd=QHEN_DIR,
+                    env=cargo_env,
+                    label="Building offline-patched qhen_serve (~15–45s)",
+                )
+                rel_bin = QHEN_DIR / "target/release/qhen_serve"
+                if rel_bin.is_file():
+                    dst_bin = QHEN_DIR / "build/host/qhen_serve"
+                    dst_bin.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(rel_bin, dst_bin)
+                    dst_bin.chmod(0o755)
+                    shutil.rmtree(QHEN_DIR / "target", ignore_errors=True)
+                    built_fast = True
+            except PrepCancelled:
+                raise
+            except Exception as cargo_exc:
+                if not shutil.which("docker"):
+                    raise RuntimeError(f"Building qhen_serve with cargo failed: {cargo_exc}")
+
+        if not built_fast:
+            docker_cmd = ["docker"]
+            if subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+                if self.no_sudo:
+                    raise RuntimeError("Docker requires sudo. Restart PortALL without --no-sudo to build Q-HEN.")
+                docker_cmd = ["sudo", "-n", "docker"]
+            self._run_prep_cmd(
+                [*docker_cmd, "build", "--target", "export", "-o", ".", "."],
+                cwd=QHEN_DIR,
+                env={"DOCKER_BUILDKIT": "1"},
+                label="Compiling Q-HEN binaries in Docker (~5–10 min fallback)",
+            )
+
+    def _update_upstream_repos(self, release_base=None):
+        if not QHEN_DIR.is_dir():
+            raise RuntimeError("Q-HEN is not set up yet. Click '1. First-Time Linux Setup' first.")
+
+        if (QHEN_DIR / ".git").exists():
+            # Restore only PortALL's local air-gap edits so git pull --ff-only stays clean.
+            self._run_prep_cmd(
+                ["git", "checkout", "--", "host/qhen_serve/src/ap.rs", "host/qhen_serve/src/mitm.rs"],
+                cwd=QHEN_DIR,
+                label="Resetting local air-gap patch before pulling Q-HEN",
+            )
+            self._run_prep_cmd(
+                ["git", "pull", "--ff-only"],
+                cwd=QHEN_DIR,
+                label="Updating TheOfficialFloW/Q-HEN",
+            )
+
+        exploit_dir = QHEN_DIR / "psportal-6.0.0-root"
+        if (exploit_dir / ".git").exists():
+            self._run_prep_cmd(
+                ["git", "pull", "--ff-only"],
+                cwd=exploit_dir,
+                label="Updating milh0usec/psportal-6.0.0-root",
+            )
+        elif not exploit_dir.is_dir():
+            self._run_prep_cmd(
+                ["git", "clone", "https://github.com/milh0usec/psportal-6.0.0-root", str(exploit_dir)],
+                label="Cloning milh0usec/psportal-6.0.0-root",
+            )
+
+        self._fetch_qhen_prebuilt_binaries(release_base=release_base)
+        self.set_prep(True, "Re-applying hardened offline AP patch to qhen_serve (ap.rs & mitm.rs)...", "info")
+        apply_offline_patch_to_qhen(QHEN_DIR)
+        self._build_offline_qhen_serve(force=True)
+
+        def _short_sha(repo_dir):
+            try:
+                out = subprocess.check_output(
+                    ["git", "rev-parse", "--short", "HEAD"],
+                    cwd=str(repo_dir),
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=5,
+                ).strip()
+                return out
+            except Exception:
+                return ""
+
+        q_sha = _short_sha(QHEN_DIR)
+        e_sha = _short_sha(exploit_dir)
+        parts = []
+        if q_sha:
+            parts.append(f"Q-HEN {q_sha}")
+        if e_sha:
+            parts.append(f"exploit {e_sha}")
+        summary = " • ".join(parts) if parts else "Q-HEN & exploit"
+        return summary
+
+    def start_update_upstream_async(self):
+        with self.lock:
+            if self.prep_busy:
+                raise RuntimeError("A setup/download task is already running. Click Cancel first.")
+            self.prep_cancel_event.clear()
+            self.prep_busy = True
+            self.prep_tone = "info"
+            self.prep_msg = "Updating upstream Q-HEN & exploit repos..."
+
+        def _job():
+            try:
+                summary = self._update_upstream_repos()
+                self.set_prep(
+                    False,
+                    f"Upstream updated ({summary})! Offline patch re-applied and qhen_serve rebuilt. Your cached firmware/APKs were untouched.",
+                    "ok",
+                )
+            except PrepCancelled:
+                self.set_prep(False, "Upstream update cancelled cleanly.", "warn")
+            except Exception as exc:
+                self.set_prep(False, f"Upstream update failed: {exc}", "error")
+
+        self.prep_thread = threading.Thread(target=_job, daemon=True)
+        self.prep_thread.start()
+
+    def _cache_qremotelan(self, release_api_url=None, skip_venv=False):
+        WORK_DIR.mkdir(parents=True, exist_ok=True)
+        api_url = release_api_url or QREMOTELAN_RELEASE_API
+        self.set_prep(True, "Checking latest hydraxis0/qRemoteLan release...", "info")
+        req = urllib.request.Request(
+            api_url,
+            headers={"User-Agent": "PortALL/1.2", "Accept": "application/vnd.github+json"},
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            rel = json.loads(resp.read().decode("utf-8"))
+        tag = (rel.get("tag_name") or "").strip()
+        assets = rel.get("assets") or []
+        zip_asset = next(
+            (a for a in assets if a.get("name", "").lower().endswith(".zip") and "qremotelan" in a.get("name", "").lower()),
+            None,
+        ) or next((a for a in assets if a.get("name", "").lower().endswith(".zip")), None)
+        sha_asset = next(
+            (a for a in assets if "sha256" in a.get("name", "").lower()),
+            None,
+        )
+        if not zip_asset or not sha_asset:
+            raise RuntimeError("Could not find qRemoteLan release zip and SHA256SUMS.txt on GitHub.")
+
+        zip_name = pathlib.Path(zip_asset["name"]).name
+        sha_name = pathlib.Path(sha_asset["name"]).name
+        zip_tmp = WORK_DIR / zip_name
+        sha_tmp = WORK_DIR / sha_name
+        try:
+            self._download_file(
+                zip_asset["browser_download_url"],
+                zip_tmp,
+                label=f"qRemoteLan {tag or zip_name}",
+                check_prep_cancel=True,
+                min_bytes=10_000,
+            )
+            self._download_file(
+                sha_asset["browser_download_url"],
+                sha_tmp,
+                label=f"qRemoteLan checksum ({sha_name})",
+                check_prep_cancel=True,
+                min_bytes=64,
+            )
+            expected_sha = ""
+            lines = [ln.strip() for ln in sha_tmp.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+            for ln in lines:
+                parts = ln.split()
+                if len(parts) >= 2 and pathlib.Path(parts[-1].lstrip("*")).name == zip_name:
+                    expected_sha = parts[0].lower()
+                    break
+            if not expected_sha and len(lines) == 1:
+                expected_sha = lines[0].split()[0].lower()
+            if len(expected_sha) != 64 or any(c not in "0123456789abcdef" for c in expected_sha):
+                raise RuntimeError(f"Downloaded {sha_name} does not contain a valid SHA-256 for {zip_name}.")
+            actual_sha = hashlib.sha256(zip_tmp.read_bytes()).hexdigest().lower()
+            if actual_sha != expected_sha:
+                raise RuntimeError(f"{zip_name} SHA-256 mismatch ({actual_sha} != {expected_sha}).")
+
+            self.set_prep(True, f"Extracting verified {zip_name} into qRemoteLan/...", "info")
+            extract_qremotelan_zip(zip_tmp, QREMOTELAN_DIR)
+            if tag:
+                QREMOTELAN_META.write_text(tag + "\n", encoding="utf-8")
+        finally:
+            zip_tmp.unlink(missing_ok=True)
+            sha_tmp.unlink(missing_ok=True)
+
+        script = resolve_qremotelan_script()
+        if not script:
+            raise RuntimeError(f"qremotelan.py was not found after extracting {zip_name}.")
+
+        self._run_prep_cmd(
+            [sys.executable, str(script), "download-frida"],
+            cwd=QREMOTELAN_DIR,
+            label="Downloading SHA-256-verified frida-server for qRemoteLan",
+        )
+
+        venv_note = ""
+        req_file = QREMOTELAN_DIR / "requirements.txt"
+        venv_py = QREMOTELAN_DIR / ".venv/bin/python"
+        if not skip_venv and req_file.is_file() and not venv_py.is_file():
+            try:
+                if importlib.util.find_spec("ensurepip") is None and not self.no_sudo and shutil.which("apt-get"):
+                    self._run_prep_cmd(["sudo", "-n", "apt-get", "update"], label="Updating apt package list (for python3-venv)")
+                    self._run_prep_cmd(
+                        ["sudo", "-n", "apt-get", "install", "-y", "python3-venv"],
+                        label="Installing python3-venv for qRemoteLan",
+                    )
+                self._run_prep_cmd(
+                    [sys.executable, "-m", "venv", str(QREMOTELAN_DIR / ".venv")],
+                    cwd=QREMOTELAN_DIR,
+                    label="Creating qRemoteLan Python environment (.venv)",
+                )
+                pip_bin = QREMOTELAN_DIR / ".venv/bin/pip"
+                self._run_prep_cmd(
+                    [str(pip_bin), "install", "-r", str(req_file)],
+                    cwd=QREMOTELAN_DIR,
+                    label="Installing qRemoteLan Python packages (frida, cryptography)",
+                )
+            except PrepCancelled:
+                raise
+            except Exception as venv_exc:
+                shutil.rmtree(QREMOTELAN_DIR / ".venv", ignore_errors=True)
+                venv_note = f" (Note: .venv setup skipped: {venv_exc}; run First-Time Linux Setup to install python3-venv before 'connect'.)"
+        return tag or zip_name, venv_note
+
+    def start_cache_qremotelan_async(self):
+        with self.lock:
+            if self.prep_busy:
+                raise RuntimeError("A setup/download task is already running. Click Cancel first.")
+            self.prep_cancel_event.clear()
+            self.prep_busy = True
+            self.prep_tone = "info"
+            self.prep_msg = "Downloading qRemoteLan from hydraxis0/qRemoteLan..."
+
+        def _job():
+            try:
+                tag, venv_note = self._cache_qremotelan()
+                self.set_prep(
+                    False,
+                    f"qRemoteLan {tag} + frida-server ready for offline/LAN use!{venv_note}",
+                    "warn" if venv_note else "ok",
+                )
+            except PrepCancelled:
+                self.set_prep(False, "qRemoteLan download cancelled cleanly.", "warn")
+            except Exception as exc:
+                self.set_prep(False, f"qRemoteLan setup failed: {exc}", "error")
+
+        self.prep_thread = threading.Thread(target=_job, daemon=True)
+        self.prep_thread.start()
+
+    def run_qremotelan_cmd(self, subcmd, portal_ip="", ps5_ip="", skip_inject=False):
+        if subcmd not in ("prepare-portal", "connect", "status", "clean", "unblock-net"):
+            raise RuntimeError(f"Unsupported qRemoteLan command: {subcmd}")
+        script = resolve_qremotelan_script()
+        if not script:
+            raise RuntimeError("qRemoteLan is not cached yet. Open Temporary Root Configure and click 'Cache qRemoteLan' while online.")
+
+        portal_ip = (portal_ip or "").strip()
+        ps5_ip = (ps5_ip or "").strip()
+        if portal_ip:
+            try:
+                ipaddress.ip_address(portal_ip)
+            except ValueError:
+                raise RuntimeError(f"Invalid Portal IP address: {portal_ip}")
+        if ps5_ip:
+            try:
+                ipaddress.ip_address(ps5_ip)
+            except ValueError:
+                raise RuntimeError(f"Invalid PS5 IP address: {ps5_ip}")
+
+        with self.lock:
+            if self.qremotelan_busy:
+                raise RuntimeError("Another qRemoteLan command is already running.")
+            self.qremotelan_busy = True
+
+        try:
+            cmd = [sys.executable, str(script), subcmd]
+            if subcmd in ("prepare-portal", "clean", "unblock-net") and portal_ip:
+                cmd.extend(["--portal-ip", portal_ip])
+            elif subcmd == "connect":
+                if portal_ip:
+                    cmd.extend(["--portal-ip", portal_ip])
+                if ps5_ip:
+                    cmd.extend(["--ps5-ip", ps5_ip])
+                if skip_inject:
+                    cmd.append("--skip-inject")
+
+            self.log(f"Running qRemoteLan ({subcmd})...", "info")
+            rc, _ = self.run_cmd(cmd, cwd=QREMOTELAN_DIR, stream=True, check=False)
+            if rc != 0:
+                self.log(f"qRemoteLan {subcmd} exited with code {rc}.", "error")
+                return rc
+            if subcmd == "prepare-portal":
+                self.log(
+                    "qRemoteLan prepare-portal succeeded! Next: switch your Portal to Home Wi-Fi (do NOT reboot), "
+                    "click 'Stop Hotspot' so this PC returns to Home Wi-Fi, then click 'Connect to PS5 (Home LAN)' on the Temporary Root page.",
+                    "ok",
+                )
+            elif subcmd == "connect":
+                self.log(
+                    "qRemoteLan connect complete! Press the PS button on your Portal and tap Connect (PC no longer needed while playing).",
+                    "ok",
+                )
+            else:
+                self.log(f"qRemoteLan {subcmd} completed.", "ok")
+            return 0
+        finally:
+            with self.lock:
+                self.qremotelan_busy = False
 
     def start_prepare_cache_async(self):
         with self.lock:
@@ -1750,19 +2132,28 @@ class WizardEngine:
             raise RuntimeError("ADB public key (~/.android/adbkey.pub) was not created.")
 
         stage_py = (
-            "import pathlib, sys; "
-            "sys.path.insert(0, 'psportal-6.0.0-root/tools'); "
-            "import build_and_flash as bf; "
-            "d = bf.stage_fw73_variant(with_apk=False); "
-            "key = (pathlib.Path.home() / '.android/adbkey.pub').read_text().strip(); "
-            "p = d / 'root_adb_payload.js'; "
-            "p.write_text(p.read_text().replace('__ADB_PUB_KEY__', key, 1)); "
-            "r = d / 'root_adb.js'; "
-            "cmd = 'F=/dev/__properties__/u:object_r:build_prop:s0; "
+            "import inspect, pathlib, sys\n"
+            "sys.path.insert(0, 'psportal-6.0.0-root/tools')\n"
+            "import build_and_flash as bf\n"
+            "params = inspect.signature(bf.stage_fw73_variant).parameters\n"
+            "key = (pathlib.Path.home() / '.android/adbkey.pub').read_text().strip()\n"
+            "if 'adb_root' in params:\n"
+            "    d = bf.stage_fw73_variant(with_apk=False, adb_root=True)\n"
+            "    p = d / 'root_adb_payload.js'\n"
+            "    ptxt = p.read_text()\n"
+            "    if '__ADB_PUB_KEY__' in ptxt:\n"
+            "        p.write_text(ptxt.replace('__ADB_PUB_KEY__', key, 1))\n"
+            "    print('Staged exploit natively (adb_root=True) in', d)\n"
+            "else:\n"
+            "    d = bf.stage_fw73_variant(with_apk=False)\n"
+            "    p = d / 'root_adb_payload.js'\n"
+            "    p.write_text(p.read_text().replace('__ADB_PUB_KEY__', key, 1))\n"
+            "    r = d / 'root_adb.js'\n"
+            "    cmd = 'F=/dev/__properties__/u:object_r:build_prop:s0; "
             "O=$(grep -abom1 ro.debuggable $F); "
-            "[ $O ] && printf 1 | dd of=$F bs=1 seek=$((${O%%:*}-92)) conv=notrunc'; "
-            "r.write_text(r.read_text().replace('\"#!/system/bin/sh\",', f'\"#!/system/bin/sh\", \"{cmd}\",', 1)); "
-            "print('Staged exploit in', d)"
+            "[ $O ] && printf 1 | dd of=$F bs=1 seek=$((${O%%:*}-92)) conv=notrunc'\n"
+            "    r.write_text(r.read_text().replace('\"#!/system/bin/sh\",', f'\"#!/system/bin/sh\", \"{cmd}\",', 1))\n"
+            "    print('Staged exploit (legacy fallback) in', d)\n"
         )
         self.run_cmd([sys.executable, "-c", stage_py], cwd=QHEN_DIR)
 
@@ -2618,6 +3009,11 @@ class WizardEngine:
                     {"id": "exploit", "label": "4. SHELL_OK", "eta": "~1m", "state": "pending"},
                     {"id": "adb", "label": "5. Root ADB & Apps", "eta": "~30s", "state": "pending"},
                 ]
+            elif mode == "qremotelan":
+                q_sub = options.get("subcmd", "connect")
+                self.milestones = [
+                    {"id": "qrl", "label": f"1. qRemoteLan ({q_sub})", "eta": "~30–60s", "state": "pending"},
+                ]
             elif mode == "usb_apps":
                 self.milestones = [
                     {"id": "adb", "label": "1. Detect USB ADB", "eta": "~5s", "state": "pending"},
@@ -3134,6 +3530,37 @@ class WizardEngine:
                         "Mounted at /sdcard/Extra and configured to auto-mount on every boot. Remember to back it up and remove it before sideloading a full recovery OTA.",
                     )
 
+            elif mode == "qremotelan":
+                q_sub = (options.get("subcmd") or "connect").strip()
+                q_ps5 = (options.get("ps5_ip") or "").strip()
+                q_portal = (options.get("portal_ip") or "").strip()
+                q_skip = bool(options.get("skip_inject", False))
+                self.set_milestone("qrl", "active")
+                self.set_banner(
+                    "info",
+                    f"Running qRemoteLan ({q_sub})",
+                    "Make sure both your rooted Portal and homebrew PS5 (with qremotelan.elf loaded) are on the same home LAN.",
+                )
+                rc = self.run_qremotelan_cmd(q_sub, portal_ip=q_portal, ps5_ip=q_ps5, skip_inject=q_skip)
+                if rc != 0:
+                    raise RuntimeError(f"qRemoteLan {q_sub} failed (exit code {rc}). See live logs below.")
+                self.set_milestone("qrl", "done")
+                with self.lock:
+                    self.status = "done"
+                    self.ended_at = time.time()
+                if q_sub == "connect":
+                    self.set_banner(
+                        "success",
+                        "qRemoteLan Connected!",
+                        "Hooks are resident in Portal RAM. Press the PS button on your Portal and tap Connect (PC no longer needed while playing).",
+                    )
+                else:
+                    self.set_banner(
+                        "success",
+                        f"qRemoteLan {q_sub} Complete",
+                        "See the live output below for details.",
+                    )
+
             elif mode == "stock":
                 if not ota_bin:
                     raise RuntimeError("qhen_ota_build not found. Run '1. First-Time Linux Setup' first.")
@@ -3405,6 +3832,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div class="row" style="margin-top: 10px;">
         <button class="small" id="btnFirstSetup" onclick="firstTimeSetup()">1. First-Time Linux Setup (~1–2m)</button>
         <button class="small" id="btnPrepareCache" onclick="prepareCache()">2. Prepare Offline Cache (~3–6m)</button>
+        <button class="secondary small hidden" id="btnUpdateUpstream" onclick="updateUpstream()">Update Upstream</button>
         <button class="secondary small" onclick="refreshPreflight()">Refresh Checks</button>
       </div>
       <div class="prep-bar hidden" id="prepBarHome">
@@ -3723,6 +4151,40 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
     </div>
 
+    <!-- OPTIONAL QREMOTELAN PANEL (shown for temp_root) -->
+    <div class="card hidden" id="setupQRemoteLanCard">
+      <div class="sec-header" style="margin-bottom: 6px;">
+        <div>
+          <strong>qRemoteLan — Native LAN Remote Play (Optional)</strong>
+          <div class="subtitle" style="font-size: 0.79rem;">
+            Use stock Qmaster with a homebrew PS5 over local LAN (no PSN, full native triggers &amp; haptics). Downloads directly from
+            <a href="https://github.com/hydraxis0/qRemoteLan" target="_blank" rel="noopener">hydraxis0/qRemoteLan</a>.
+          </div>
+        </div>
+        <span class="badge untested" id="qrlSetupBadge">Not Cached</span>
+      </div>
+      <div class="row">
+        <button class="small" id="btnCacheQrl" onclick="cacheQRemoteLan()">Cache qRemoteLan (~1m)</button>
+      </div>
+      <div class="prep-bar hidden" id="prepBarQrl" style="margin-top: 9px;">
+        <span class="prep-text"></span>
+        <button class="danger small hidden prep-cancel" onclick="cancelPrep()">Cancel</button>
+      </div>
+      <div class="hidden" id="qrlStandaloneRow" style="margin-top: 11px; padding-top: 10px; border-top: 1px solid var(--border);">
+        <div class="subtitle" style="font-size: 0.78rem; margin-bottom: 7px;">
+          Already ran <strong>Prepare Portal</strong> (or already rooted on Home Wi-Fi)? Connect straight to your PS5:
+        </div>
+        <div class="row" style="gap: 8px;">
+          <input type="text" id="qrlSetupPs5Ip" placeholder="PS5 IP (optional)" style="max-width: 190px; padding: 7px 10px; font-size: 0.82rem; border-radius: 8px; border: 1px solid var(--border); background: var(--inner); color: var(--text);" />
+          <label style="font-size: 0.81rem; color: var(--muted); display: inline-flex; align-items: center; gap: 5px;">
+            <input type="checkbox" id="qrlSetupSkipInject" /> Skip inject (repeat boot)
+          </label>
+          <button class="sage small" onclick="launchQRemoteLan('connect')">Connect to PS5 (Home LAN) &rarr;</button>
+          <button class="secondary small" onclick="launchQRemoteLan('status')">Status</button>
+        </div>
+      </div>
+    </div>
+
     <!-- PERMANENT / OTA TOOL OPTIONS & STEP PREVIEW PANEL -->
     <div class="card hidden" id="setupPermCard">
       <strong id="permCardHeading">Pre-Flight Check</strong>
@@ -3783,6 +4245,27 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <select id="installedPkgSelect" style="min-width: 240px;"></select>
         <button class="sage" onclick="tempRootAction('launch_pkg')">Launch Selected App</button>
       </div>
+      <details id="qrlSessionDetails" style="margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);">
+        <summary style="cursor: pointer; font-size: 0.86rem;">
+          <strong>qRemoteLan — Native LAN Remote Play (Optional)</strong>
+          <span class="badge untested" id="qrlSessionBadge" style="margin-left: 6px;">Not Cached</span>
+        </summary>
+        <p class="subtitle" style="margin: 6px 0 9px; font-size: 0.78rem;">
+          Offline AP mode: click <strong>1. Prepare Portal</strong>, switch your Portal to Home Wi-Fi (do not reboot), click <strong>Stop Hotspot</strong>, then use <strong>Connect to PS5</strong> on the Temporary Root page. LAN Proxy mode: click <strong>Connect to PS5</strong> directly below.
+        </p>
+        <div class="row" style="margin-bottom: 8px; gap: 7px;">
+          <button class="sage small qrl-btn" onclick="tempRootQRemoteLan('prepare-portal')">1. Prepare Portal (AP &rarr; Home LAN)</button>
+          <button class="secondary small qrl-btn" onclick="tempRootQRemoteLan('status')">Status</button>
+          <button class="secondary small qrl-btn" onclick="tempRootQRemoteLan('clean')">Clean</button>
+        </div>
+        <div class="row" style="gap: 8px;">
+          <input type="text" id="qrlLivePs5Ip" placeholder="PS5 IP (optional)" style="max-width: 190px; padding: 6px 10px; font-size: 0.82rem; border-radius: 8px; border: 1px solid var(--border); background: var(--inner); color: var(--text);" />
+          <label style="font-size: 0.81rem; color: var(--muted); display: inline-flex; align-items: center; gap: 5px;">
+            <input type="checkbox" id="qrlLiveSkipInject" /> Skip inject (repeat boot)
+          </label>
+          <button class="small qrl-btn" onclick="tempRootQRemoteLan('connect')">Connect to PS5 (Home LAN)</button>
+        </div>
+      </details>
     </div>
 
     <div class="card hidden" id="playProtectBox" style="border-color: var(--amber-border); background: rgba(251, 191, 36, 0.06);">
@@ -4193,6 +4676,7 @@ function openSetup(mode) {
   const optProxy = document.getElementById("optProxyWrap");
   const optUpd = document.getElementById("optUpdateMethodWrap");
   const optExtra = document.getElementById("optExtraActionWrap");
+  const qrlCard = document.getElementById("setupQRemoteLanCard");
   const permCard = document.getElementById("setupPermCard");
   const stepList = document.getElementById("setupStepList");
   const disc = document.getElementById("setupDisclaimers");
@@ -4204,6 +4688,7 @@ function openSetup(mode) {
   optProxy.classList.add("hidden");
   optUpd.classList.add("hidden");
   optExtra.classList.add("hidden");
+  qrlCard.classList.add("hidden");
   permCard.classList.add("hidden");
   unt.classList.toggle("hidden", !!meta.tested);
 
@@ -4227,6 +4712,7 @@ function openSetup(mode) {
     appsCard.classList.remove("hidden");
     optCard.classList.remove("hidden");
     optProxy.classList.remove("hidden");
+    qrlCard.classList.remove("hidden");
     btn.className = "sage"; btn.textContent = "Start Temporary Root →";
     setUseProxy(optUseProxy);
   } else if (mode === "usb_apps") {
@@ -4355,6 +4841,34 @@ async function refreshPreflight() {
     const btnPrep = document.getElementById("btnPrepareCache");
     btnPrep.className = cacheReady ? "small sage" : "small";
     btnPrep.textContent = cacheReady ? "✓ 2. Offline Cache Ready" : "2. Prepare Offline Cache (~3–6m)";
+    const btnUpd = document.getElementById("btnUpdateUpstream");
+    if (btnUpd) btnUpd.classList.toggle("hidden", !p.qhen_dir);
+
+    const qrl = p.qremotelan || {};
+    const qrlFull = !!(qrl.installed && qrl.frida_cached && qrl.venv_ready);
+    const qrlReady = !!(qrl.installed && qrl.frida_cached);
+    const qrlLabel = qrlFull
+      ? `✓ ${qrl.tag || "Cached"} Ready`
+      : (qrlReady ? `${qrl.tag || "Cached"} (needs venv)` : (qrl.installed ? `${qrl.tag || "Installed"} (incomplete)` : "Not Cached"));
+    const qrlSetupBadge = document.getElementById("qrlSetupBadge");
+    if (qrlSetupBadge) {
+      qrlSetupBadge.className = qrlFull ? "badge safe" : "badge untested";
+      qrlSetupBadge.textContent = qrlLabel;
+    }
+    const qrlSessBadge = document.getElementById("qrlSessionBadge");
+    if (qrlSessBadge) {
+      qrlSessBadge.className = qrlFull ? "badge safe" : "badge untested";
+      qrlSessBadge.textContent = qrlLabel;
+    }
+    const btnQrl = document.getElementById("btnCacheQrl");
+    if (btnQrl) {
+      btnQrl.className = qrlFull ? "small sage" : "small";
+      btnQrl.textContent = qrlFull
+        ? `✓ qRemoteLan Ready (${qrl.tag || "cached"})`
+        : (qrlReady ? "Finish qRemoteLan Setup (.venv)" : "Cache qRemoteLan (~1m)");
+    }
+    const qrlStand = document.getElementById("qrlStandaloneRow");
+    if (qrlStand) qrlStand.classList.toggle("hidden", !qrl.installed);
 
     syncTestedBadges();
     renderCredits();
@@ -4387,6 +4901,45 @@ async function firstTimeSetup() {
 
 async function prepareCache() {
   try { await api("/api/prepare_cache", "POST", {}); } catch (e) { alert(e.message); }
+}
+
+async function updateUpstream() {
+  try { await api("/api/update_upstream", "POST", {}); } catch (e) { alert(e.message); }
+}
+
+async function cacheQRemoteLan() {
+  try { await api("/api/cache_qremotelan", "POST", {}); } catch (e) { alert(e.message); }
+}
+
+async function launchQRemoteLan(subcmd) {
+  const ps5Ip = (document.getElementById("qrlSetupPs5Ip")?.value || "").trim();
+  const skipInject = !!document.getElementById("qrlSetupSkipInject")?.checked;
+  logCursor = 0;
+  document.getElementById("logBox").innerHTML = "";
+  try {
+    await api("/api/start", "POST", {
+      mode: "qremotelan",
+      options: { subcmd, ps5_ip: ps5Ip, skip_inject: skipInject },
+    });
+    showView("session");
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+async function tempRootQRemoteLan(subcmd) {
+  const ps5Ip = (document.getElementById("qrlLivePs5Ip")?.value || "").trim();
+  const skipInject = !!document.getElementById("qrlLiveSkipInject")?.checked;
+  try {
+    await api("/api/temp_root_action", "POST", {
+      action: "qremotelan",
+      subcmd,
+      ps5_ip: ps5Ip,
+      skip_inject: skipInject,
+    });
+  } catch (e) {
+    alert(e.message);
+  }
 }
 
 async function cancelPrep() {
@@ -4548,8 +5101,13 @@ async function pollState() {
 
     syncPrepBar("prepBarHome", s.prep_msg, s.prep_tone, s.prep_busy);
     syncPrepBar("prepBarSetup", s.prep_msg, s.prep_tone, s.prep_busy);
+    syncPrepBar("prepBarQrl", s.prep_msg, s.prep_tone, s.prep_busy);
     document.getElementById("btnFirstSetup").disabled = !!s.prep_busy;
     document.getElementById("btnPrepareCache").disabled = !!s.prep_busy;
+    const btnUpd = document.getElementById("btnUpdateUpstream");
+    if (btnUpd) btnUpd.disabled = !!s.prep_busy;
+    const btnQrl = document.getElementById("btnCacheQrl");
+    if (btnQrl) btnQrl.disabled = !!s.prep_busy;
     const btnCache = document.getElementById("btnCacheChecked");
     if (btnCache) btnCache.disabled = !!s.prep_busy;
     const btnSizes = document.getElementById("btnRefreshSizes");
@@ -4628,6 +5186,10 @@ async function pollState() {
         ? s.installed_pkgs.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("")
         : `<option value="">No 3rd-party apps installed yet</option>`;
       if ([...pkgSel.options].some(o => o.value === curPkg)) pkgSel.value = curPkg;
+      const qrlInstalled = !!(preflight && preflight.qremotelan && preflight.qremotelan.installed);
+      document.querySelectorAll(".qrl-btn").forEach(b => {
+        b.disabled = !qrlInstalled || !!s.qremotelan_busy;
+      });
     } else {
       trBox.classList.add("hidden");
     }
@@ -4790,6 +5352,12 @@ class WizardHandler(BaseHTTPRequestHandler):
             if parsed.path == "/api/first_setup":
                 ENGINE.start_first_time_setup_async()
                 self._send_json(200, {"ok": True})
+            elif parsed.path == "/api/update_upstream":
+                ENGINE.start_update_upstream_async()
+                self._send_json(200, {"ok": True})
+            elif parsed.path == "/api/cache_qremotelan":
+                ENGINE.start_cache_qremotelan_async()
+                self._send_json(200, {"ok": True})
             elif parsed.path == "/api/prepare_cache":
                 ENGINE.start_prepare_cache_async()
                 self._send_json(200, {"ok": True})
@@ -4839,6 +5407,22 @@ class WizardHandler(BaseHTTPRequestHandler):
                     threading.Thread(target=ENGINE.launch_pkg, args=(target,), daemon=True).start()
                 elif action == "refresh_pkgs":
                     ENGINE.list_third_party_pkgs()
+                elif action == "qremotelan":
+                    subcmd = (body.get("subcmd") or "").strip()
+                    ps5_ip = (body.get("ps5_ip") or "").strip()
+                    skip_inject = bool(body.get("skip_inject", False))
+                    if not resolve_qremotelan_script():
+                        raise RuntimeError("qRemoteLan is not cached yet. Return to Temporary Root Configure and click 'Cache qRemoteLan' while online.")
+                    if ENGINE.qremotelan_busy:
+                        raise RuntimeError("Another qRemoteLan command is already running.")
+                    # For AP-mode connect (e.g. PC has Ethernet to PS5), don't force the AP IP unless proxy mode or prepare/clean.
+                    use_portal_ip = ENGINE.portal_ip if (subcmd in ("prepare-portal", "clean", "unblock-net") or ENGINE.use_proxy) else ""
+                    threading.Thread(
+                        target=ENGINE.run_qremotelan_cmd,
+                        args=(subcmd,),
+                        kwargs={"portal_ip": use_portal_ip, "ps5_ip": ps5_ip, "skip_inject": skip_inject},
+                        daemon=True,
+                    ).start()
                 self._send_json(200, {"ok": True})
             else:
                 self._send_json(404, {"error": "Not found"})
