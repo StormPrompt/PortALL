@@ -38,7 +38,9 @@ QHEN_DIR = WORK_DIR / "Q-HEN"
 CACHE_DIR = WORK_DIR / "offline-cache"
 APK_DIR = WORK_DIR / "apks"
 META_FILE = WORK_DIR / "apk_meta.json"
+UI_META_FILE = WORK_DIR / "ui_meta.json"
 DECRYPTED_ZIP = QHEN_DIR / "PS_Portal_remote_player_8.0.0.zip"
+LOGS_DIR = WORK_DIR / "logs"
 QREMOTELAN_DIR = WORK_DIR / "qRemoteLan"
 QREMOTELAN_META = QREMOTELAN_DIR / ".portall_tag"
 SESSION_TOKEN = secrets.token_hex(16)
@@ -367,13 +369,15 @@ PORTAL_INJECT_SCRIPT = r"""<script>
 
 
 def set_work_dir(path_str):
-    global WORK_DIR, QHEN_DIR, CACHE_DIR, APK_DIR, META_FILE, DECRYPTED_ZIP, QREMOTELAN_DIR, QREMOTELAN_META
+    global WORK_DIR, QHEN_DIR, CACHE_DIR, APK_DIR, META_FILE, UI_META_FILE, DECRYPTED_ZIP, LOGS_DIR, QREMOTELAN_DIR, QREMOTELAN_META
     WORK_DIR = pathlib.Path(path_str).expanduser().resolve()
     QHEN_DIR = WORK_DIR / "Q-HEN"
     CACHE_DIR = WORK_DIR / "offline-cache"
     APK_DIR = WORK_DIR / "apks"
     META_FILE = WORK_DIR / "apk_meta.json"
+    UI_META_FILE = WORK_DIR / "ui_meta.json"
     DECRYPTED_ZIP = QHEN_DIR / "PS_Portal_remote_player_8.0.0.zip"
+    LOGS_DIR = WORK_DIR / "logs"
     QREMOTELAN_DIR = WORK_DIR / "qRemoteLan"
     QREMOTELAN_META = QREMOTELAN_DIR / ".portall_tag"
 
@@ -539,14 +543,59 @@ def load_apk_meta():
     return {}
 
 
-def save_apk_meta_entry(app_id, size_mb, tag=None):
+def load_ui_meta():
+    if UI_META_FILE.is_file():
+        try:
+            return json.loads(UI_META_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+def save_ui_meta_key(key, value):
+    WORK_DIR.mkdir(parents=True, exist_ok=True)
+    meta = load_ui_meta()
+    meta[key] = value
+    UI_META_FILE.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+
+def detect_live_usb(path=None, mounts_path="/proc/mounts"):
+    """Return True if path sits on a volatile Live-USB filesystem (overlay/tmpfs/squashfs/aufs)."""
+    try:
+        target = pathlib.Path(path or WORK_DIR)
+        while not target.exists() and target.parent != target:
+            target = target.parent
+        target_str = str(target.resolve())
+        best_mp = ""
+        best_fs = ""
+        with open(mounts_path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                mp = parts[1].replace("\\040", " ")
+                fs = parts[2].lower()
+                if target_str == mp or target_str.startswith(mp.rstrip("/") + "/"):
+                    if len(mp) >= len(best_mp):
+                        best_mp = mp
+                        best_fs = fs
+        return best_fs in ("overlay", "tmpfs", "squashfs", "aufs")
+    except Exception:
+        return False
+
+
+def save_apk_meta_entry(app_id, size_mb, tag=None, mark_cached=False):
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     meta = load_apk_meta()
     prev = meta.get(app_id, {})
     final_tag = tag if tag else prev.get("tag", "")
+    cached_tag = prev.get("cached_tag", "")
+    if mark_cached:
+        cached_tag = final_tag or cached_tag
     meta[app_id] = {
         "mb": round(float(size_mb), 1),
         "tag": final_tag,
+        "cached_tag": cached_tag,
         "updated": time.strftime("%Y-%m-%d"),
     }
     META_FILE.write_text(json.dumps(meta, indent=2), encoding="utf-8")
@@ -637,12 +686,23 @@ def find_cached_files():
         disk_mb = apk_sizes.get(matched) if matched else None
         meta_entry = saved_meta.get(app["id"], {})
         known_mb = disk_mb if disk_mb is not None else meta_entry.get("mb")
+        latest_tag = (meta_entry.get("tag") or "").strip()
+        cached_tag = (meta_entry.get("cached_tag") or "").strip()
+        update_available = False
+        if matched and latest_tag:
+            if cached_tag:
+                update_available = (cached_tag != latest_tag)
+            elif re.search(r"\d+\.\d+", matched):
+                norm_latest = latest_tag.lstrip("vV").lower()
+                update_available = bool(norm_latest) and (norm_latest not in matched.lower())
         catalog_status.append({
             **app,
             "cached_file": matched,
             "known_mb": known_mb,
             "size_exact": known_mb is not None,
-            "release_tag": meta_entry.get("tag", ""),
+            "release_tag": latest_tag,
+            "cached_tag": cached_tag,
+            "update_available": update_available,
         })
     return {
         "pup": pup if pup.is_file() else None,
@@ -704,6 +764,8 @@ def check_preflight():
         "pup_cached": bool(files["pup"]),
         "gsi_cached": files["gsi"].name if files["gsi"] else None,
         "decrypted_zip": zip_ok,
+        "decrypted_zip_mb": round(DECRYPTED_ZIP.stat().st_size / (1024 * 1024), 1) if zip_ok else None,
+        "live_usb": detect_live_usb(WORK_DIR),
         "apks": files["apks"],
         "apk_sizes": files["apk_sizes"],
         "catalog": files["catalog"],
@@ -713,6 +775,7 @@ def check_preflight():
         "portal_usable_mb": PORTAL_USABLE_MB,
         "install_expansion": INSTALL_EXPANSION,
         "qremotelan": qremotelan_status(),
+        "ui_meta": load_ui_meta(),
     }
 
 
@@ -1081,6 +1144,7 @@ class WizardEngine:
             self.unlock_blocked = False
             self.unlock_block_reasons = []
             self.installed_pkgs = []
+            self.last_log_file = ""
             self.logs = []
 
     def adb_cmd(self, *args):
@@ -1166,6 +1230,7 @@ class WizardEngine:
                 "prep_tone": self.prep_tone,
                 "sizes_busy": self.sizes_busy,
                 "qremotelan_busy": self.qremotelan_busy,
+                "last_log_file": self.last_log_file,
                 "logs": logs_slice,
                 "log_next": len(self.logs),
             }
@@ -1496,7 +1561,7 @@ class WizardEngine:
         dest = APK_DIR / fname
         self.log(f"Downloading {fname} from GitHub Releases...", "info")
         self._download_file(asset["browser_download_url"], dest, label=app["name"] if report_prep else None, check_prep_cancel=report_prep)
-        save_apk_meta_entry(app_id, dest.stat().st_size / (1024 * 1024), tag=tag)
+        save_apk_meta_entry(app_id, dest.stat().st_size / (1024 * 1024), tag=tag, mark_cached=True)
         self.log(f"Cached {dest.name} in {APK_DIR}", "ok")
         return dest
 
@@ -1814,6 +1879,7 @@ class WizardEngine:
         if e_sha:
             parts.append(f"exploit {e_sha}")
         summary = " • ".join(parts) if parts else "Q-HEN & exploit"
+        save_ui_meta_key("upstream_updated_at", time.strftime("%Y-%m-%d %H:%M"))
         return summary
 
     def start_update_upstream_async(self):
@@ -2990,6 +3056,7 @@ class WizardEngine:
             self.unlock_blocked = False
             self.unlock_block_reasons = []
             self.installed_pkgs = []
+            self.last_log_file = ""
             self.logs = []
 
             net_label = "2. LAN Proxy" if use_proxy else "2. Offline AP"
@@ -3070,6 +3137,50 @@ class WizardEngine:
             daemon=True,
         )
         self.worker_thread.start()
+
+    def format_session_log(self, status_override=None):
+        with self.lock:
+            mode = self.mode or "idle"
+            status = status_override or self.status
+            model = self.model
+            battery = self.battery
+            portal_ip = self.portal_ip
+            lines = [f"[{item['ts']}] {item['text']}" for item in self.logs]
+        header = [
+            f"PortALL Session Log ({time.strftime('%Y-%m-%d %H:%M:%S')})",
+            f"Mode: {mode} | Status: {status}",
+        ]
+        meta_bits = []
+        if model:
+            meta_bits.append(f"Model: {model}")
+        if battery:
+            meta_bits.append(f"Battery: {battery}%")
+        if portal_ip:
+            meta_bits.append(f"Portal IP: {portal_ip}")
+        if meta_bits:
+            header.append(" | ".join(meta_bits))
+        header.append("-" * 60)
+        return "\n".join(header + lines) + "\n"
+
+    def _save_session_log(self, status_override=None):
+        with self.lock:
+            if not self.logs:
+                return None
+            mode = re.sub(r"[^A-Za-z0-9_-]+", "_", self.mode or "session")
+        try:
+            LOGS_DIR.mkdir(parents=True, exist_ok=True)
+            fname = f"portall-{mode}-{time.strftime('%Y%m%d-%H%M%S')}.log"
+            dest = LOGS_DIR / fname
+            dest.write_text(self.format_session_log(status_override=status_override), encoding="utf-8")
+            with self.lock:
+                self.last_log_file = str(dest)
+            # Prune old logs, keeping the 20 newest
+            existing = sorted(LOGS_DIR.glob("portall-*.log"), key=lambda p: p.stat().st_mtime, reverse=True)
+            for old in existing[20:]:
+                old.unlink(missing_ok=True)
+            return dest
+        except Exception:
+            return None
 
     def _worker(self, mode, apk_ids, local_apk, options=None):
         options = options or {}
@@ -3587,22 +3698,28 @@ class WizardEngine:
             already_stopped = False
             with self.lock:
                 already_stopped = (self.status == "stopped")
+            if not already_stopped:
+                self.log("Session cancelled cleanly by user.", "warn")
+            self._save_session_log(status_override="stopped")
+            with self.lock:
                 self.live_progress = ""
                 self.status = "stopped"
                 if self.started_at and self.ended_at is None:
                     self.ended_at = time.time()
             self.set_banner("warn", "Cancelled by User", self._cancel_banner_msg())
-            if not already_stopped:
-                self.log("Session cancelled cleanly by user.", "warn")
         except Exception as exc:
             self.stop_qserve()
             self.fail_active_milestone()
             self.log(f"ERROR: {exc}", "error")
+            self._save_session_log(status_override="error")
             with self.lock:
                 self.live_progress = ""
                 self.status = "error"
                 self.ended_at = time.time()
             self.set_banner("danger", "Stopped With an Error", str(exc))
+        finally:
+            if not self.last_log_file:
+                self._save_session_log()
 
 
 ENGINE = None
@@ -3800,20 +3917,30 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div class="hero-top">
         <div>
           <h1>PortALL</h1>
-          <div class="subtitle">Offline-capable PlayStation Portal wizard</div>
+          <div class="subtitle" data-i18n="subtitle">Offline-capable PlayStation Portal wizard</div>
         </div>
-        <div class="row hidden" id="resumeSessionWrap">
-          <button onclick="showView('session')">Return to Active Session &rarr;</button>
+        <div class="row" style="gap: 8px;">
+          <select id="langSelect" onchange="setLanguage(this.value)" title="Language" style="padding: 6px 8px; font-size: 0.78rem;">
+            <option value="en">EN • English</option>
+            <option value="ja">JA • 日本語</option>
+            <option value="es">ES • Español</option>
+            <option value="fr">FR • Français</option>
+            <option value="vi">VI • Tiếng Việt</option>
+            <option value="zh">ZH • 简体中文</option>
+          </select>
+          <div class="row hidden" id="resumeSessionWrap">
+            <button onclick="showView('session')" data-i18n="return_session">Return to Active Session &rarr;</button>
+          </div>
         </div>
       </div>
 
       <div class="top-notices">
-        <div class="notice-disclaimer">
+        <div class="notice-disclaimer" data-i18n-html="disclaimer">
           <strong>Disclaimer:</strong> Unofficial community tool, not affiliated with Sony or PlayStation. Provided as-is &mdash; unlocking or flashing firmware risks data loss or bricking (128 GB models are unsupported and will brick). No Sony firmware or paid APKs are bundled; all files download directly from their original authors. Items marked <strong>Untested</strong> have not yet been verified end-to-end on real hardware.
         </div>
         <div class="notice-needs">
-          <strong>What You Need:</strong>
-          <ul>
+          <strong data-i18n="what_you_need">What You Need:</strong>
+          <ul data-i18n-html="needs_list">
             <li>Original 16 GB Portal (<code>CFI-Y1000 / 1001 / 1016</code>) on firmware <strong>7.3.0 or earlier</strong></li>
             <li>At least <strong>60% battery</strong> for Permanent Unlock</li>
             <li><strong>~10 GB free disk space</strong> and a Wi-Fi card with AP mode (or same-LAN HTTP Proxy)</li>
@@ -3825,34 +3952,35 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <hr class="divider" />
 
       <div class="sec-header" style="margin-bottom: 0;">
-        <div class="sec-title" style="font-size: 0.94rem;"><span>System Checks &amp; Preparation</span></div>
+        <div class="sec-title" style="font-size: 0.94rem;"><span data-i18n="sys_checks">System Checks &amp; Preparation</span></div>
         <span class="subtitle" id="workDirLabel" style="margin: 0; font-size: 0.76rem;"></span>
       </div>
       <div class="status-grid" id="preflightPills">Loading checks...</div>
       <div class="row" style="margin-top: 10px;">
         <button class="small" id="btnFirstSetup" onclick="firstTimeSetup()">1. First-Time Linux Setup (~1–2m)</button>
         <button class="small" id="btnPrepareCache" onclick="prepareCache()">2. Prepare Offline Cache (~3–6m)</button>
-        <button class="secondary small hidden" id="btnUpdateUpstream" onclick="updateUpstream()">Update Upstream</button>
-        <button class="secondary small" onclick="refreshPreflight()">Refresh Checks</button>
+        <button class="secondary small hidden" id="btnUpdateUpstream" onclick="updateUpstream()" data-i18n="btn_update_upstream">Update Upstream</button>
+        <button class="secondary small hidden" id="btnBackupZip" onclick="downloadDecryptedZip()" data-i18n="btn_backup_zip">Backup 8.0.0.zip</button>
+        <button class="secondary small" id="btnRefreshChecks" onclick="refreshPreflight(true)" data-i18n="btn_refresh">Refresh Checks</button>
       </div>
       <div class="prep-bar hidden" id="prepBarHome">
         <span class="prep-text"></span>
-        <button class="danger small hidden prep-cancel" onclick="cancelPrep()">Cancel</button>
+        <button class="danger small hidden prep-cancel" onclick="cancelPrep()" data-i18n="cancel">Cancel</button>
       </div>
     </div>
 
     <!-- MODES: SAFE UPDATE 6.0.0 | TEMPORARY ROOT | PERMANENT UNLOCK -->
     <div class="card">
       <div class="sec-header">
-        <div class="sec-title"><span>Modes</span></div>
-        <span class="subtitle" style="margin: 0;">For stock Portals (firmware &le;7.3.0)</span>
+        <div class="sec-title"><span data-i18n="sec_modes">Modes</span></div>
+        <span class="subtitle" style="margin: 0;" data-i18n="sec_modes_sub">For stock Portals (firmware &le;7.3.0)</span>
       </div>
 
       <div class="grid-3">
         <div class="panel">
           <div>
-            <h3>Safe Update to 6.0.0</h3>
-            <p>For factory Portals below 6.0.0. Proxies Sony's update capped at 6.0.0 and blocks 8.0.0+. Skip if already 6.0.0&ndash;7.3.0.</p>
+            <h3 data-i18n="m_safe_title">Safe Update to 6.0.0</h3>
+            <p data-i18n="m_safe_desc">For factory Portals below 6.0.0. Proxies Sony's update capped at 6.0.0 and blocks 8.0.0+. Skip if already 6.0.0&ndash;7.3.0.</p>
           </div>
           <div class="panel-foot">
             <div class="panel-tags">
@@ -3862,14 +3990,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
               </div>
               <span class="eta-tag">~5–10 min</span>
             </div>
-            <button class="secondary" onclick="openSetup('safe_update_600')">Configure Safe Update &rarr;</button>
+            <button class="secondary" onclick="openSetup('safe_update_600')" data-i18n="m_safe_btn">Configure Safe Update &rarr;</button>
           </div>
         </div>
 
         <div class="panel safe-panel">
           <div>
-            <h3>Temporary Root</h3>
-            <p>qLiteOut-style RAM-only root on 6.0.0&ndash;7.3.0 over offline Wi-Fi with built-in app install &amp; launch. Reverts cleanly on reboot.</p>
+            <h3 data-i18n="m_temp_title">Temporary Root</h3>
+            <p data-i18n="m_temp_desc">qLiteOut-style RAM-only root on 6.0.0&ndash;7.3.0 over offline Wi-Fi with built-in app install &amp; launch. Reverts cleanly on reboot.</p>
           </div>
           <div class="panel-foot">
             <div class="panel-tags">
@@ -3879,14 +4007,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
               </div>
               <span class="eta-tag">~3–5 min</span>
             </div>
-            <button class="secondary" onclick="openSetup('temp_root')">Configure Temporary Root &rarr;</button>
+            <button class="secondary" onclick="openSetup('temp_root')" data-i18n="m_temp_btn">Configure Temporary Root &rarr;</button>
           </div>
         </div>
 
         <div class="panel perm-panel">
           <div>
-            <h3>Permanent Unlock</h3>
-            <p>Unlocks the bootloader on 6.0.0&ndash;7.3.0 and installs Android 15 via offline 8.0.0 decrypt and a mandatory Safety Gate.</p>
+            <h3 data-i18n="m_unlock_title">Permanent Unlock</h3>
+            <p data-i18n="m_unlock_desc">Unlocks the bootloader on 6.0.0&ndash;7.3.0 and installs Android 15 via offline 8.0.0 decrypt and a mandatory Safety Gate.</p>
           </div>
           <div class="panel-foot">
             <div class="panel-tags">
@@ -3896,7 +4024,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
               </div>
               <span class="eta-tag">~15–25 min</span>
             </div>
-            <button class="secondary" onclick="openSetup('unlock')">Configure Permanent Unlock &rarr;</button>
+            <button class="secondary" onclick="openSetup('unlock')" data-i18n="m_unlock_btn">Configure Permanent Unlock &rarr;</button>
           </div>
         </div>
       </div>
@@ -3905,15 +4033,15 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <!-- ANDROID 15 TOOLS (USB) -->
     <div class="card">
       <div class="sec-header">
-        <div class="sec-title"><span>Android 15 Tools</span></div>
-        <span class="subtitle" style="margin: 0;">USB utilities for permanently unlocked Portals only</span>
+        <div class="sec-title"><span data-i18n="sec_tools">Android 15 Tools</span></div>
+        <span class="subtitle" style="margin: 0;" data-i18n="sec_tools_sub">USB utilities for permanently unlocked Portals only</span>
       </div>
 
       <div class="grid-3">
         <div class="panel">
           <div>
-            <h3>Install Apps</h3>
-            <p>Batch-install free Remote Play clients, F-Droid, or local APKs over USB Debugging with a storage budget tracker.</p>
+            <h3 data-i18n="t_apps_title">Install Apps</h3>
+            <p data-i18n="t_apps_desc">Batch-install free Remote Play clients, F-Droid, or local APKs over USB Debugging with a storage budget tracker.</p>
           </div>
           <div class="panel-foot">
             <div class="panel-tags">
@@ -3923,14 +4051,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
               </div>
               <span class="eta-tag">~1–2 min</span>
             </div>
-            <button class="secondary" onclick="openSetup('usb_apps')">Choose Apps to Install &rarr;</button>
+            <button class="secondary" onclick="openSetup('usb_apps')" data-i18n="t_apps_btn">Choose Apps to Install &rarr;</button>
           </div>
         </div>
 
         <div class="panel">
           <div>
-            <h3>Update Android 15</h3>
-            <p>Update an existing Android 15 GSI install via Fastbootd Quick Update or Full Recovery OTA without wiping user data.</p>
+            <h3 data-i18n="t_upd_title">Update Android 15</h3>
+            <p data-i18n="t_upd_desc">Update an existing Android 15 GSI install via Fastbootd Quick Update or Full Recovery OTA without wiping user data.</p>
           </div>
           <div class="panel-foot">
             <div class="panel-tags">
@@ -3940,14 +4068,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
               </div>
               <span class="eta-tag">~3–8 min</span>
             </div>
-            <button class="secondary" onclick="openSetup('update')">Configure Update &rarr;</button>
+            <button class="secondary" onclick="openSetup('update')" data-i18n="t_upd_btn">Configure Update &rarr;</button>
           </div>
         </div>
 
         <div class="panel">
           <div>
-            <h3>Revert to Stock Firmware</h3>
-            <p>Rebuild and sideload signed Sony 8.0.0 stock firmware while keeping Q-HEN recovery and unlock chain intact.</p>
+            <h3 data-i18n="t_stock_title">Revert to Stock Firmware</h3>
+            <p data-i18n="t_stock_desc">Rebuild and sideload signed Sony 8.0.0 stock firmware while keeping Q-HEN recovery and unlock chain intact.</p>
           </div>
           <div class="panel-foot">
             <div class="panel-tags">
@@ -3957,14 +4085,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
               </div>
               <span class="eta-tag">~5–8 min</span>
             </div>
-            <button class="secondary" onclick="openSetup('stock')">Configure Revert &rarr;</button>
+            <button class="secondary" onclick="openSetup('stock')" data-i18n="t_stock_btn">Configure Revert &rarr;</button>
           </div>
         </div>
 
         <div class="panel">
           <div>
-            <h3>Play Protect Certification</h3>
-            <p>Read your Portal's GSF ID for Google Play certification on GMS builds, then refresh check-in and compliance cache.</p>
+            <h3 data-i18n="t_pp_title">Play Protect Certification</h3>
+            <p data-i18n="t_pp_desc">Read your Portal's GSF ID for Google Play certification on GMS builds, then refresh check-in and compliance cache.</p>
           </div>
           <div class="panel-foot">
             <div class="panel-tags">
@@ -3974,14 +4102,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
               </div>
               <span class="eta-tag">~2–3 min</span>
             </div>
-            <button class="secondary" onclick="openSetup('play_protect')">Certify Play Protect &rarr;</button>
+            <button class="secondary" onclick="openSetup('play_protect')" data-i18n="t_pp_btn">Certify Play Protect &rarr;</button>
           </div>
         </div>
 
         <div class="panel">
           <div>
-            <h3>Extra Storage</h3>
-            <p>Create or remove an optional ~2.5 GB <code>/sdcard/Extra</code> partition from unused <code>super</code> space via <code>fastbootd</code>.</p>
+            <h3 data-i18n="t_extra_title">Extra Storage</h3>
+            <p data-i18n="t_extra_desc">Create or remove an optional ~2.5 GB <code>/sdcard/Extra</code> partition from unused <code>super</code> space via <code>fastbootd</code>.</p>
           </div>
           <div class="panel-foot">
             <div class="panel-tags">
@@ -3991,7 +4119,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
               </div>
               <span class="eta-tag">~2–3 min</span>
             </div>
-            <button class="secondary" onclick="openSetup('extra_storage')">Manage Extra Storage &rarr;</button>
+            <button class="secondary" onclick="openSetup('extra_storage')" data-i18n="t_extra_btn">Manage Extra Storage &rarr;</button>
           </div>
         </div>
       </div>
@@ -4000,7 +4128,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <!-- COMPACT CREDITS FOOTER -->
     <div class="card" style="padding: 11px 16px;">
       <details>
-        <summary>Credits &amp; Upstream Projects (all tools and APKs download directly from their original authors)</summary>
+        <summary data-i18n="credits_summary">Credits &amp; Upstream Projects (all tools and APKs download directly from their original authors)</summary>
         <div class="credits-grid" id="creditsGrid"></div>
       </details>
     </div>
@@ -4022,7 +4150,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
           </div>
         </div>
         <div class="row">
-          <button class="secondary" onclick="showView('home')">&larr; Back to Home</button>
+          <button class="secondary" onclick="showView('home')" data-i18n="back_home">&larr; Back to Home</button>
         </div>
       </div>
     </div>
@@ -4032,11 +4160,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div class="sec-header" style="margin-bottom: 8px;">
         <div>
           <strong id="appsCardHeading">Free &amp; Open-Source Apps</strong>
-          <div class="subtitle" style="font-size: 0.79rem;">Downloads fetch directly from each author's official release page.</div>
+          <div class="subtitle" style="font-size: 0.79rem;" data-i18n="apps_sub">Downloads fetch directly from each author's official release page.</div>
         </div>
         <div class="row">
-          <button class="secondary small" id="btnRefreshSizes" onclick="refreshLiveSizes()">Refresh Sizes</button>
-          <button class="small" id="btnCacheChecked" onclick="cacheSelectedApps()">Cache Checked Online</button>
+          <button class="secondary small" id="btnRefreshSizes" onclick="refreshLiveSizes()" data-i18n="refresh_sizes">Refresh Sizes</button>
+          <button class="small" id="btnCacheChecked" onclick="cacheSelectedApps()" data-i18n="cache_checked">Cache Checked Online</button>
         </div>
       </div>
 
@@ -4306,11 +4434,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
     <div class="card">
       <div class="row" style="justify-content: space-between; margin-bottom: 8px;">
-        <strong>Live Activity Log</strong>
+        <strong data-i18n="live_log">Live Activity Log</strong>
         <div class="row">
           <span class="subtitle" id="statusLabel" style="margin: 0;">Status: idle</span>
           <button class="secondary small hidden" id="btnJumpLatest" onclick="jumpLogLatest()">&darr; Latest</button>
-          <button class="secondary small" onclick="copyLog()">Copy Log</button>
+          <button class="secondary small" onclick="copyLog()" data-i18n="copy_log">Copy Log</button>
+          <button class="secondary small" id="btnSaveLog" onclick="downloadSessionLog()" data-i18n="save_log">Save Log</button>
           <button class="danger small hidden" id="btnStopSession" onclick="stopAll()">Cancel</button>
         </div>
       </div>
@@ -4427,15 +4556,26 @@ function renderCatalog() {
     const recBadge = app.recommended
       ? ` <span class="badge safe" style="margin-left:4px;padding:1px 6px;font-size:0.66rem;vertical-align:middle;">Recommended</span>`
       : "";
-    const cacheBtn = app.cached_file
-      ? `<button class="sage small" title="Cached locally (${esc(app.cached_file)}) — click to re-download latest" onclick="cacheSingleApp('${esc(app.id)}', true)">&#10003; Cached</button>`
-      : `<button class="secondary small" onclick="cacheSingleApp('${esc(app.id)}', false)">Cache</button>`;
+    const updBadge = app.update_available
+      ? ` <span class="badge usb" style="margin-left:4px;padding:1px 6px;font-size:0.66rem;vertical-align:middle;">Update</span>`
+      : "";
+    let cacheBtn = "";
+    if (app.update_available) {
+      const tip = app.cached_tag
+        ? `Cached ${app.cached_tag}, latest is ${app.release_tag} — click to update`
+        : `Newer release ${app.release_tag} available — click to update`;
+      cacheBtn = `<button class="small" title="${esc(tip)}" onclick="cacheSingleApp('${esc(app.id)}', true)">Update (${esc(app.release_tag)})</button>`;
+    } else if (app.cached_file) {
+      cacheBtn = `<button class="sage small" title="Cached locally (${esc(app.cached_file)}) — click to re-download latest" onclick="cacheSingleApp('${esc(app.id)}', true)">&#10003; Cached</button>`;
+    } else {
+      cacheBtn = `<button class="secondary small" onclick="cacheSingleApp('${esc(app.id)}', false)">Cache</button>`;
+    }
     return `
       <div class="app-row">
         <label>
           <input type="checkbox" ${checked ? "checked" : ""} onchange="toggleAppSelection('${esc(app.id)}', this.checked)" />
           <span>
-            <strong>${esc(app.name)}</strong>${recBadge}<span style="color:#9aa9bf;font-size:0.77rem;">${esc(tagTxt)} &middot; ${esc(app.category)}</span>
+            <strong>${esc(app.name)}</strong>${recBadge}${updBadge}<span style="color:#9aa9bf;font-size:0.77rem;">${esc(tagTxt)} &middot; ${esc(app.category)}</span>
             <span class="app-meta">${esc(app.desc)}</span>
           </span>
         </label>
@@ -4808,9 +4948,13 @@ function openSetup(mode) {
   }
 }
 
-async function refreshPreflight() {
+async function refreshPreflight(userClicked=false) {
   try {
     preflight = await api("/api/preflight");
+    if (userClicked) {
+      const now = new Date();
+      lastCheckedAt = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
+    }
     const p = preflight;
     const minGb = p.min_disk_gb || 10;
     document.getElementById("workDirLabel").textContent = "Workspace: " + p.work_dir;
@@ -4827,7 +4971,8 @@ async function refreshPreflight() {
       ...(!p.offline_airgapped ? [statChip(p.docker_installed ? "Docker: Ready" : "Docker: Fallback Only", p.docker_installed ? "ok" : "warn")] : []),
       statChip(p.pup_cached ? "8.0.0.pup: Cached" : "8.0.0.pup: Missing", p.pup_cached ? "ok" : "warn"),
       statChip(p.gsi_cached ? "Android 15 GSI: Cached" : "Android 15 GSI: Missing", p.gsi_cached ? "ok" : "warn"),
-      statChip(p.decrypted_zip ? "8.0.0.zip: Ready" : "8.0.0.zip: Not Yet", p.decrypted_zip ? "ok" : "warn"),
+      statChip(p.decrypted_zip ? `8.0.0.zip: Ready${p.decrypted_zip_mb ? " (" + Math.round(p.decrypted_zip_mb) + " MB)" : ""}` : "8.0.0.zip: Not Yet", p.decrypted_zip ? "ok" : "warn"),
+      ...(p.live_usb ? [statChip("Live USB (RAM — back up 8.0.0.zip!)", "warn")] : []),
       statChip(p.ap_capable === true ? "Wi-Fi AP: Supported" : (p.ap_capable === false ? "Wi-Fi AP: Unsupported" : "Wi-Fi AP: Unknown"), p.ap_capable === true ? "ok" : "warn"),
       statChip(`Free Disk: ${p.disk_free_gb} GB`, p.disk_free_gb >= minGb ? "ok" : "bad"),
     ];
@@ -4837,12 +4982,15 @@ async function refreshPreflight() {
     const cacheReady = !!((p.pup_cached || p.decrypted_zip) && p.gsi_cached && p.exploit_repo);
     const btnSetup = document.getElementById("btnFirstSetup");
     btnSetup.className = setupReady ? "small sage" : "small";
-    btnSetup.textContent = setupReady ? "✓ 1. Linux Setup Ready" : "1. First-Time Linux Setup (~1–2m)";
+    btnSetup.textContent = setupReady ? t("btn_setup_ready") : t("btn_setup");
     const btnPrep = document.getElementById("btnPrepareCache");
     btnPrep.className = cacheReady ? "small sage" : "small";
-    btnPrep.textContent = cacheReady ? "✓ 2. Offline Cache Ready" : "2. Prepare Offline Cache (~3–6m)";
+    btnPrep.textContent = cacheReady ? t("btn_cache_ready") : t("btn_cache");
     const btnUpd = document.getElementById("btnUpdateUpstream");
     if (btnUpd) btnUpd.classList.toggle("hidden", !p.qhen_dir);
+    const btnBkp = document.getElementById("btnBackupZip");
+    if (btnBkp) btnBkp.classList.toggle("hidden", !p.decrypted_zip);
+    syncPrepButtons();
 
     const qrl = p.qremotelan || {};
     const qrlFull = !!(qrl.installed && qrl.frida_cached && qrl.venv_ready);
@@ -5068,6 +5216,446 @@ async function copyLog() {
   }
 }
 
+function downloadSessionLog() {
+  window.location.href = "/api/download_log?token=" + encodeURIComponent(TOKEN);
+}
+
+function downloadDecryptedZip() {
+  window.location.href = "/api/download_decrypted_zip?token=" + encodeURIComponent(TOKEN);
+  setTimeout(() => refreshPreflight(false), 1500);
+  setTimeout(() => refreshPreflight(false), 4500);
+}
+
+let lastCheckedAt = "";
+
+function shortTs(ts) {
+  if (!ts) return "";
+  return ts.length >= 16 ? ts.slice(5, 16) : ts;
+}
+
+function syncPrepButtons() {
+  if (!preflight) return;
+  const p = preflight;
+  const ui = p.ui_meta || {};
+  const setupReady = !!(p.offline_airgapped && p.exploit_repo && p.adb_installed && p.fastboot_installed && p.mitmproxy_ok && p.e2fsprogs_ok);
+  const cacheReady = !!((p.pup_cached || p.decrypted_zip) && p.gsi_cached && p.exploit_repo);
+  const btnSetup = document.getElementById("btnFirstSetup");
+  if (btnSetup) {
+    btnSetup.className = setupReady ? "small sage" : "small";
+    btnSetup.textContent = setupReady ? t("btn_setup_ready") : t("btn_setup");
+  }
+  const btnPrep = document.getElementById("btnPrepareCache");
+  if (btnPrep) {
+    btnPrep.className = cacheReady ? "small sage" : "small";
+    btnPrep.textContent = cacheReady ? t("btn_cache_ready") : t("btn_cache");
+  }
+  const btnUpd = document.getElementById("btnUpdateUpstream");
+  if (btnUpd) {
+    if (ui.upstream_updated_at) {
+      btnUpd.className = "small sage" + (p.qhen_dir ? "" : " hidden");
+      btnUpd.textContent = `✓ ${t("btn_updated_short")} (${shortTs(ui.upstream_updated_at)})`;
+      btnUpd.title = `Last updated: ${ui.upstream_updated_at}`;
+    } else {
+      btnUpd.className = "secondary small" + (p.qhen_dir ? "" : " hidden");
+      btnUpd.textContent = t("btn_update_upstream");
+      btnUpd.title = "";
+    }
+  }
+  const btnBkp = document.getElementById("btnBackupZip");
+  if (btnBkp) {
+    if (ui.backup_800_at) {
+      btnBkp.className = "small sage" + (p.decrypted_zip ? "" : " hidden");
+      btnBkp.textContent = `✓ ${t("btn_backed_up_short")} (${shortTs(ui.backup_800_at)})`;
+      btnBkp.title = `Last backed up: ${ui.backup_800_at}`;
+    } else {
+      btnBkp.className = "secondary small" + (p.decrypted_zip ? "" : " hidden");
+      btnBkp.textContent = t("btn_backup_zip");
+      btnBkp.title = "";
+    }
+  }
+  const btnRef = document.getElementById("btnRefreshChecks");
+  if (btnRef) {
+    if (lastCheckedAt) {
+      btnRef.className = "small sage";
+      btnRef.textContent = `✓ ${t("btn_checked_short")} (${lastCheckedAt})`;
+    } else {
+      btnRef.className = "secondary small";
+      btnRef.textContent = t("btn_refresh");
+    }
+  }
+}
+
+const I18N = {
+  en: {
+    subtitle: "Offline-capable PlayStation Portal wizard",
+    return_session: "Return to Active Session →",
+    what_you_need: "What You Need:",
+    sys_checks: "System Checks & Preparation",
+    btn_setup: "1. First-Time Linux Setup (~1–2m)",
+    btn_setup_ready: "✓ 1. Linux Setup Ready",
+    btn_cache: "2. Prepare Offline Cache (~3–6m)",
+    btn_cache_ready: "✓ 2. Offline Cache Ready",
+    btn_update_upstream: "Update Upstream",
+    btn_updated_short: "Updated",
+    btn_backup_zip: "Backup 8.0.0.zip",
+    btn_backed_up_short: "Backed up",
+    btn_refresh: "Refresh Checks",
+    btn_checked_short: "Checked",
+    cancel: "Cancel",
+    sec_modes: "Modes",
+    sec_modes_sub: "For stock Portals (firmware ≤7.3.0)",
+    m_safe_title: "Safe Update to 6.0.0",
+    m_safe_desc: "For factory Portals below 6.0.0. Proxies Sony's update capped at 6.0.0 and blocks 8.0.0+. Skip if already 6.0.0–7.3.0.",
+    m_safe_btn: "Configure Safe Update →",
+    m_temp_title: "Temporary Root",
+    m_temp_desc: "qLiteOut-style RAM-only root on 6.0.0–7.3.0 over offline Wi-Fi with built-in app install & launch. Reverts cleanly on reboot.",
+    m_temp_btn: "Configure Temporary Root →",
+    m_unlock_title: "Permanent Unlock",
+    m_unlock_desc: "Unlocks the bootloader on 6.0.0–7.3.0 and installs Android 15 via offline 8.0.0 decrypt and a mandatory Safety Gate.",
+    m_unlock_btn: "Configure Permanent Unlock →",
+    sec_tools: "Android 15 Tools",
+    sec_tools_sub: "USB utilities for permanently unlocked Portals only",
+    t_apps_title: "Install Apps",
+    t_apps_desc: "Batch-install free Remote Play clients, F-Droid, or local APKs over USB Debugging with a storage budget tracker.",
+    t_apps_btn: "Choose Apps to Install →",
+    t_upd_title: "Update Android 15",
+    t_upd_desc: "Update an existing Android 15 GSI install via Fastbootd Quick Update or Full Recovery OTA without wiping user data.",
+    t_upd_btn: "Configure Update →",
+    t_stock_title: "Revert to Stock Firmware",
+    t_stock_desc: "Rebuild and sideload signed Sony 8.0.0 stock firmware while keeping Q-HEN recovery and unlock chain intact.",
+    t_stock_btn: "Configure Revert →",
+    t_pp_title: "Play Protect Certification",
+    t_pp_desc: "Read your Portal's GSF ID for Google Play certification on GMS builds, then refresh check-in and compliance cache.",
+    t_pp_btn: "Certify Play Protect →",
+    t_extra_title: "Extra Storage",
+    t_extra_desc: "Create or remove an optional ~2.5 GB /sdcard/Extra partition from unused super space via fastbootd.",
+    t_extra_btn: "Manage Extra Storage →",
+    credits_summary: "Credits & Upstream Projects (all tools and APKs download directly from their original authors)",
+    back_home: "← Back to Home",
+    apps_sub: "Downloads fetch directly from each author's official release page.",
+    refresh_sizes: "Refresh Sizes",
+    cache_checked: "Cache Checked Online",
+    live_log: "Live Activity Log",
+    copy_log: "Copy Log",
+    save_log: "Save Log",
+    disclaimer: "<strong>Disclaimer:</strong> Unofficial community tool, not affiliated with Sony or PlayStation. Provided as-is &mdash; unlocking or flashing firmware risks data loss or bricking (128 GB models are unsupported and will brick). No Sony firmware or paid APKs are bundled; all files download directly from their original authors. Items marked <strong>Untested</strong> have not yet been verified end-to-end on real hardware.",
+    needs_list: "<li>Original 16 GB Portal (<code>CFI-Y1000 / 1001 / 1016</code>) on firmware <strong>7.3.0 or earlier</strong></li><li>At least <strong>60% battery</strong> for Permanent Unlock</li><li><strong>~10 GB free disk space</strong> and a Wi-Fi card with AP mode (or same-LAN HTTP Proxy)</li><li>Data-capable <strong>USB-C cable</strong> for Android 15 sideload &amp; USB tools</li>",
+  },
+  ja: {
+    subtitle: "オフライン対応 PlayStation Portal ウィザード",
+    return_session: "実行中のセッションに戻る →",
+    what_you_need: "必要なもの:",
+    sys_checks: "システム確認と準備",
+    btn_setup: "1. 初回Linuxセットアップ (~1–2分)",
+    btn_setup_ready: "✓ 1. Linuxセットアップ完了",
+    btn_cache: "2. オフラインキャッシュ準備 (~3–6分)",
+    btn_cache_ready: "✓ 2. オフラインキャッシュ準備完了",
+    btn_update_upstream: "上流リポジトリを更新",
+    btn_updated_short: "更新済み",
+    btn_backup_zip: "8.0.0.zipをバックアップ",
+    btn_backed_up_short: "保存済み",
+    btn_refresh: "再チェック",
+    btn_checked_short: "確認済み",
+    cancel: "キャンセル",
+    sec_modes: "モード",
+    sec_modes_sub: "純正ファームウェア機向け (7.3.0以下)",
+    m_safe_title: "6.0.0へ安全にアップデート",
+    m_safe_desc: "6.0.0未満の工場出荷機向け。8.0.0以上をブロックしつつ6.0.0まで更新します。6.0.0–7.3.0なら不要。",
+    m_safe_btn: "安全アップデートを設定 →",
+    m_temp_title: "一時ルート (Temporary Root)",
+    m_temp_desc: "6.0.0–7.3.0向けのRAM限定ルート。オフラインWi-Fi経由でアプリ導入やqRemoteLanに対応。再起動で元に戻ります。",
+    m_temp_btn: "一時ルートを設定 →",
+    m_unlock_title: "永久アンロック (Android 15)",
+    m_unlock_desc: "6.0.0–7.3.0のブートローダーを解除し、安全ゲート確認後にAndroid 15 GSIを導入します。",
+    m_unlock_btn: "永久アンロックを設定 →",
+    sec_tools: "Android 15 ツール",
+    sec_tools_sub: "永久アンロック済みPortal専用のUSBツール",
+    t_apps_title: "アプリをインストール",
+    t_apps_desc: "USBデバッグ経由で無料のリモートプレイアプリやローカルAPKを一括導入します。",
+    t_apps_btn: "インストールするアプリを選択 →",
+    t_upd_title: "Android 15 を更新",
+    t_upd_desc: "データを消去せずにFastbootd高速更新またはリカバリOTAでAndroid 15を更新します。",
+    t_upd_btn: "更新を設定 →",
+    t_stock_title: "純正ファームウェアへ戻す",
+    t_stock_desc: "Q-HENリカバリを維持したまま署名済みSony 8.0.0純正ファームを再導入します。",
+    t_stock_btn: "純正復元を設定 →",
+    t_pp_title: "Playプロテクト認定",
+    t_pp_desc: "GMSビルドのGSF IDを取得し、Google認定登録とキャッシュ更新を行います。",
+    t_pp_btn: "Playプロテクト認定を実行 →",
+    t_extra_title: "拡張ストレージ",
+    t_extra_desc: "fastbootdで空きsuper領域から約2.5 GBの /sdcard/Extra を作成または削除します。",
+    t_extra_btn: "拡張ストレージを管理 →",
+    credits_summary: "クレジット・上流プロジェクト（すべてのツールとAPKは各開発元から直接取得）",
+    back_home: "← ホームに戻る",
+    apps_sub: "各開発者の公式リリースページから直接ダウンロードします。",
+    refresh_sizes: "サイズを更新",
+    cache_checked: "選択済みアプリをキャッシュ",
+    live_log: "ライブ実行ログ",
+    copy_log: "ログをコピー",
+    save_log: "ログを保存",
+    disclaimer: "<strong>免責事項:</strong> Sony/PlayStation非公式のコミュニティツールです。解除や書き換えはデータ消失や文鎮化のリスクがあります（128 GBモデルは非対応で文鎮化します）。純正FWや有料APKは同梱せず各公式元から取得します。<strong>Untested</strong>は実機未検証です。",
+    needs_list: "<li>初期16 GB Portal (<code>CFI-Y1000 / 1001 / 1016</code>) ファームウェア <strong>7.3.0以下</strong></li><li>永久アンロックには<strong>バッテリー60%以上</strong>が必要</li><li><strong>空き容量10 GB以上</strong>とAPモード対応Wi-Fi（または同一LANプロキシ）</li><li>Android 15導入・USBツール用の<strong>データ転送対応USB-Cケーブル</strong></li>",
+  },
+  es: {
+    subtitle: "Asistente local offline para PlayStation Portal",
+    return_session: "Volver a la sesión activa →",
+    what_you_need: "Qué necesitas:",
+    sys_checks: "Comprobaciones y preparación",
+    btn_setup: "1. Configuración inicial Linux (~1–2m)",
+    btn_setup_ready: "✓ 1. Linux listo",
+    btn_cache: "2. Preparar caché offline (~3–6m)",
+    btn_cache_ready: "✓ 2. Caché offline lista",
+    btn_update_upstream: "Actualizar repositorios",
+    btn_updated_short: "Actualizado",
+    btn_backup_zip: "Respaldar 8.0.0.zip",
+    btn_backed_up_short: "Respaldado",
+    btn_refresh: "Actualizar estado",
+    btn_checked_short: "Verificado",
+    cancel: "Cancelar",
+    sec_modes: "Modos",
+    sec_modes_sub: "Para Portal con firmware oficial (≤7.3.0)",
+    m_safe_title: "Actualización segura a 6.0.0",
+    m_safe_desc: "Para Portal de fábrica inferior a 6.0.0. Limita la actualización a 6.0.0 y bloquea 8.0.0+. Omítelo si ya tienes 6.0.0–7.3.0.",
+    m_safe_btn: "Configurar actualización segura →",
+    m_temp_title: "Root temporal",
+    m_temp_desc: "Root solo en RAM en 6.0.0–7.3.0 vía Wi-Fi offline con instalador de APKs y qRemoteLan. Se revierte al reiniciar.",
+    m_temp_btn: "Configurar root temporal →",
+    m_unlock_title: "Desbloqueo permanente",
+    m_unlock_desc: "Desbloquea el bootloader en 6.0.0–7.3.0 e instala Android 15 con descifrado offline y control de seguridad obligatorio.",
+    m_unlock_btn: "Configurar desbloqueo permanente →",
+    sec_tools: "Herramientas Android 15",
+    sec_tools_sub: "Utilidades USB solo para Portal desbloqueada",
+    t_apps_title: "Instalar aplicaciones",
+    t_apps_desc: "Instala apps gratuitas de Remote Play, F-Droid o APKs locales por USB con control de espacio.",
+    t_apps_btn: "Elegir apps para instalar →",
+    t_upd_title: "Actualizar Android 15",
+    t_upd_desc: "Actualiza una instalación GSI de Android 15 por Fastbootd rápido u OTA sin borrar tus datos.",
+    t_upd_btn: "Configurar actualización →",
+    t_stock_title: "Volver al firmware oficial",
+    t_stock_desc: "Reconstruye e instala Sony 8.0.0 oficial manteniendo el recovery de Q-HEN intacto.",
+    t_stock_btn: "Configurar restauración →",
+    t_pp_title: "Certificación Play Protect",
+    t_pp_desc: "Lee tu GSF ID para certificar Google Play en compilaciones GMS y actualiza la caché de GMS.",
+    t_pp_btn: "Certificar Play Protect →",
+    t_extra_title: "Almacenamiento extra",
+    t_extra_desc: "Crea o elimina una partición opcional de ~2.5 GB en /sdcard/Extra usando fastbootd.",
+    t_extra_btn: "Gestionar almacenamiento extra →",
+    credits_summary: "Créditos y proyectos originales (todo se descarga directo de sus autores)",
+    back_home: "← Volver al inicio",
+    apps_sub: "Las descargas provienen directamente de las páginas oficiales de cada autor.",
+    refresh_sizes: "Actualizar tamaños",
+    cache_checked: "Descargar seleccionadas",
+    live_log: "Registro en vivo",
+    copy_log: "Copiar log",
+    save_log: "Guardar log",
+    disclaimer: "<strong>Aviso:</strong> Herramienta comunitaria no oficial, sin relación con Sony o PlayStation. Desbloquear o flashear conlleva riesgo de pérdida de datos o brick (modelos de 128 GB no son compatibles). No se incluyen firmwares de Sony ni APKs de pago. Lo marcado <strong>Untested</strong> aún no se verificó por completo en hardware real.",
+    needs_list: "<li>Portal original de 16 GB (<code>CFI-Y1000 / 1001 / 1016</code>) en firmware <strong>7.3.0 o anterior</strong></li><li>Al menos <strong>60% de batería</strong> para el desbloqueo permanente</li><li><strong>~10 GB libres en disco</strong> y Wi-Fi con modo AP (o Proxy HTTP en la misma red)</li><li>Cable <strong>USB-C de datos</strong> para sideload y herramientas Android 15</li>",
+  },
+  fr: {
+    subtitle: "Assistant local hors-ligne pour PlayStation Portal",
+    return_session: "Revenir à la session active →",
+    what_you_need: "Prérequis :",
+    sys_checks: "Vérifications et préparation",
+    btn_setup: "1. Installation Linux (~1–2m)",
+    btn_setup_ready: "✓ 1. Linux prêt",
+    btn_cache: "2. Préparer le cache hors-ligne (~3–6m)",
+    btn_cache_ready: "✓ 2. Cache hors-ligne prêt",
+    btn_update_upstream: "Mettre à jour Q-HEN",
+    btn_updated_short: "À jour",
+    btn_backup_zip: "Sauvegarder 8.0.0.zip",
+    btn_backed_up_short: "Sauvegardé",
+    btn_refresh: "Actualiser",
+    btn_checked_short: "Vérifié",
+    cancel: "Annuler",
+    sec_modes: "Modes",
+    sec_modes_sub: "Pour Portal sous firmware d'origine (≤7.3.0)",
+    m_safe_title: "Mise à jour sûre vers 6.0.0",
+    m_safe_desc: "Pour Portal d'usine < 6.0.0. Plafonne la mise à jour à 6.0.0 et bloque 8.0.0+. Ignorez si déjà en 6.0.0–7.3.0.",
+    m_safe_btn: "Configurer la mise à jour →",
+    m_temp_title: "Root temporaire",
+    m_temp_desc: "Root en RAM sur 6.0.0–7.3.0 via Wi-Fi hors-ligne avec installation d'APK et qRemoteLan. Annulé au redémarrage.",
+    m_temp_btn: "Configurer le root temporaire →",
+    m_unlock_title: "Déverrouillage permanent",
+    m_unlock_desc: "Déverrouille le bootloader sur 6.0.0–7.3.0 et installe Android 15 avec déchiffrement hors-ligne et garde-fou.",
+    m_unlock_btn: "Configurer le déverrouillage →",
+    sec_tools: "Outils Android 15",
+    sec_tools_sub: "Utilitaires USB uniquement pour Portal déverrouillée",
+    t_apps_title: "Installer des applications",
+    t_apps_desc: "Installez des clients Remote Play gratuits, F-Droid ou vos APK locaux par USB avec suivi de l'espace.",
+    t_apps_btn: "Choisir les applications →",
+    t_upd_title: "Mettre à jour Android 15",
+    t_upd_desc: "Met à jour un Android 15 GSI existant via Fastbootd rapide ou OTA complet sans effacer vos données.",
+    t_upd_btn: "Configurer la mise à jour →",
+    t_stock_title: "Revenir au firmware d'origine",
+    t_stock_desc: "Reconstruit et installe Sony 8.0.0 signé tout en conservant le recovery Q-HEN.",
+    t_stock_btn: "Configurer le retour stock →",
+    t_pp_title: "Certification Play Protect",
+    t_pp_desc: "Lit l'ID GSF pour certifier Google Play sur les builds GMS puis rafraîchit le cache GMS.",
+    t_pp_btn: "Certifier Play Protect →",
+    t_extra_title: "Stockage supplémentaire",
+    t_extra_desc: "Crée ou supprime une partition /sdcard/Extra d'environ 2,5 Go via fastbootd.",
+    t_extra_btn: "Gérer le stockage extra →",
+    credits_summary: "Crédits et projets amont (tout est téléchargé directement chez les auteurs)",
+    back_home: "← Retour à l'accueil",
+    apps_sub: "Les fichiers sont téléchargés directement depuis la page officielle de chaque auteur.",
+    refresh_sizes: "Actualiser les tailles",
+    cache_checked: "Mettre en cache la sélection",
+    live_log: "Journal en direct",
+    copy_log: "Copier le log",
+    save_log: "Enregistrer le log",
+    disclaimer: "<strong>Avertissement :</strong> Outil communautaire non officiel, non affilié à Sony ou PlayStation. Déverrouiller ou flasher comporte des risques de perte de données ou de brick (les modèles 128 Go ne sont pas compatibles). Aucun firmware Sony ni APK payant n'est inclus. Les fonctions marquées <strong>Untested</strong> n'ont pas encore été vérifiées de bout en bout.",
+    needs_list: "<li>Portal 16 Go d'origine (<code>CFI-Y1000 / 1001 / 1016</code>) en firmware <strong>7.3.0 ou antérieur</strong></li><li>Au moins <strong>60 % de batterie</strong> pour le déverrouillage permanent</li><li><strong>~10 Go d'espace libre</strong> et carte Wi-Fi avec mode AP (ou Proxy HTTP LAN)</li><li>Câble <strong>USB-C de données</strong> pour le sideload et les outils Android 15</li>",
+  },
+  vi: {
+    subtitle: "Trình hỗ trợ PlayStation Portal chạy offline",
+    return_session: "Quay lại phiên đang chạy →",
+    what_you_need: "Cần chuẩn bị:",
+    sys_checks: "Kiểm tra hệ thống & Chuẩn bị",
+    btn_setup: "1. Cài đặt Linux lần đầu (~1–2p)",
+    btn_setup_ready: "✓ 1. Linux đã sẵn sàng",
+    btn_cache: "2. Tải sẵn bộ đệm offline (~3–6p)",
+    btn_cache_ready: "✓ 2. Bộ đệm offline sẵn sàng",
+    btn_update_upstream: "Cập nhật Q-HEN mới nhất",
+    btn_updated_short: "Đã cập nhật",
+    btn_backup_zip: "Sao lưu 8.0.0.zip",
+    btn_backed_up_short: "Đã sao lưu",
+    btn_refresh: "Kiểm tra lại",
+    btn_checked_short: "Đã kiểm tra",
+    cancel: "Hủy",
+    sec_modes: "Chế độ",
+    sec_modes_sub: "Cho máy Portal chạy firmware gốc (≤7.3.0)",
+    m_safe_title: "Cập nhật an toàn lên 6.0.0",
+    m_safe_desc: "Cho máy xuất xưởng dưới 6.0.0. Chặn 8.0.0+ và chỉ cho phép lên 6.0.0. Bỏ qua nếu máy đã ở 6.0.0–7.3.0.",
+    m_safe_btn: "Thiết lập cập nhật 6.0.0 →",
+    m_temp_title: "Root tạm thời (Temporary Root)",
+    m_temp_desc: "Root tạm trên RAM cho 6.0.0–7.3.0 qua Wi-Fi offline, cài/mở APK và qRemoteLan. Khởi động lại sẽ về gốc.",
+    m_temp_btn: "Thiết lập Root tạm thời →",
+    m_unlock_title: "Mở khóa vĩnh viễn (Android 15)",
+    m_unlock_desc: "Mở khóa bootloader trên 6.0.0–7.3.0 và cài Android 15 với giải mã offline cùng cổng kiểm tra an toàn.",
+    m_unlock_btn: "Thiết lập mở khóa vĩnh viễn →",
+    sec_tools: "Công cụ Android 15",
+    sec_tools_sub: "Tiện ích USB chỉ dành cho máy đã mở khóa vĩnh viễn",
+    t_apps_title: "Cài đặt ứng dụng",
+    t_apps_desc: "Cài hàng loạt ứng dụng Remote Play miễn phí, F-Droid hoặc APK nội bộ qua USB kèm theo dõi dung lượng.",
+    t_apps_btn: "Chọn ứng dụng để cài →",
+    t_upd_title: "Cập nhật Android 15",
+    t_upd_desc: "Cập nhật Android 15 GSI bằng Fastbootd nhanh hoặc OTA Recovery mà không mất dữ liệu.",
+    t_upd_btn: "Thiết lập cập nhật →",
+    t_stock_title: "Quay về firmware gốc",
+    t_stock_desc: "Tạo lại và nạp Sony 8.0.0 gốc nhưng vẫn giữ nguyên recovery Q-HEN.",
+    t_stock_btn: "Thiết lập về gốc →",
+    t_pp_title: "Chứng nhận Play Protect",
+    t_pp_desc: "Đọc mã GSF ID để đăng ký Google Play trên bản GMS và làm mới bộ đệm GMS.",
+    t_pp_btn: "Chứng nhận Play Protect →",
+    t_extra_title: "Bộ nhớ mở rộng",
+    t_extra_desc: "Tạo hoặc xóa phân vùng /sdcard/Extra (~2.5 GB) từ dung lượng dư qua fastbootd.",
+    t_extra_btn: "Quản lý bộ nhớ mở rộng →",
+    credits_summary: "Ghi công & Dự án gốc (mọi công cụ và APK tải trực tiếp từ tác giả)",
+    back_home: "← Quay lại Trang chủ",
+    apps_sub: "Tải trực tiếp từ trang phát hành chính thức của từng tác giả.",
+    refresh_sizes: "Cập nhật dung lượng",
+    cache_checked: "Tải sẵn mục đã chọn",
+    live_log: "Nhật ký hoạt động",
+    copy_log: "Sao chép log",
+    save_log: "Lưu file log",
+    disclaimer: "<strong>Lưu ý:</strong> Công cụ cộng đồng không chính thức, không liên kết với Sony hay PlayStation. Mở khóa hoặc nạp firmware có rủi ro mất dữ liệu hoặc brick (bản 128 GB không được hỗ trợ và sẽ brick). Không đóng gói sẵn firmware Sony hay APK trả phí. Mục <strong>Untested</strong> chưa được kiểm chứng đầy đủ trên máy thật.",
+    needs_list: "<li>PlayStation Portal bản 16 GB đời đầu (<code>CFI-Y1000 / 1001 / 1016</code>) ở firmware <strong>7.3.0 trở xuống</strong></li><li>Pin tối thiểu <strong>60%</strong> khi mở khóa vĩnh viễn</li><li>Trống khoảng <strong>10 GB ổ cứng</strong> và card Wi-Fi hỗ trợ chế độ AP (hoặc Proxy HTTP cùng mạng LAN)</li><li>Cáp <strong>USB-C truyền dữ liệu</strong> cho sideload &amp; công cụ Android 15</li>",
+  },
+  zh: {
+    subtitle: "支持离线的 PlayStation Portal 本地向导",
+    return_session: "返回当前任务 →",
+    what_you_need: "准备条件：",
+    sys_checks: "系统检测与准备",
+    btn_setup: "1. 首次 Linux 环境配置 (~1–2分钟)",
+    btn_setup_ready: "✓ 1. Linux 环境已就绪",
+    btn_cache: "2. 准备离线缓存 (~3–6分钟)",
+    btn_cache_ready: "✓ 2. 离线缓存已就绪",
+    btn_update_upstream: "更新上游工具",
+    btn_updated_short: "已更新",
+    btn_backup_zip: "备份 8.0.0.zip",
+    btn_backed_up_short: "已备份",
+    btn_refresh: "重新检测",
+    btn_checked_short: "已检测",
+    cancel: "取消",
+    sec_modes: "模式",
+    sec_modes_sub: "适用于原厂固件 Portal (≤7.3.0)",
+    m_safe_title: "安全升级至 6.0.0",
+    m_safe_desc: "适用于出厂低于 6.0.0 的机器。代理限制最高升级到 6.0.0 并拦截 8.0.0+。已是 6.0.0–7.3.0 可跳过。",
+    m_safe_btn: "配置安全升级 →",
+    m_temp_title: "临时 Root",
+    m_temp_desc: "6.0.0–7.3.0 纯内存临时 Root，支持离线热点安装/启动 APK 与 qRemoteLan，重启即恢复原厂。",
+    m_temp_btn: "配置临时 Root →",
+    m_unlock_title: "永久解锁 (Android 15)",
+    m_unlock_desc: "解锁 6.0.0–7.3.0 引导程序，离线解密 8.0.0 并经安全门校验后安装 Android 15。",
+    m_unlock_btn: "配置永久解锁 →",
+    sec_tools: "Android 15 工具",
+    sec_tools_sub: "仅限已永久解锁的 Portal（USB）",
+    t_apps_title: "安装应用",
+    t_apps_desc: "通过 USB 调试批量安装免费串流客户端、F-Droid 或本地 APK，带空间预算条。",
+    t_apps_btn: "选择要安装的应用 →",
+    t_upd_title: "更新 Android 15",
+    t_upd_desc: "通过 Fastbootd 快速更新或 Recovery OTA 升级现有 Android 15，不清除用户数据。",
+    t_upd_btn: "配置更新 →",
+    t_stock_title: "恢复原厂固件",
+    t_stock_desc: "重新打包并刷入签名 Sony 8.0.0 原厂固件，同时保留 Q-HEN Recovery。",
+    t_stock_btn: "配置恢复原厂 →",
+    t_pp_title: "Play Protect 认证",
+    t_pp_desc: "读取 GMS GSF ID 进行 Google Play 认证，并刷新 GMS 合规缓存。",
+    t_pp_btn: "开始 Play Protect 认证 →",
+    t_extra_title: "扩展存储",
+    t_extra_desc: "通过 fastbootd 利用 super 剩余空间创建或移除约 2.5 GB 的 /sdcard/Extra 分区。",
+    t_extra_btn: "管理扩展存储 →",
+    credits_summary: "致谢与上游项目（所有工具与 APK 均直接从原作者官方发布页下载）",
+    back_home: "← 返回首页",
+    apps_sub: "所有应用均直接从原作者官方发布页下载。",
+    refresh_sizes: "刷新大小",
+    cache_checked: "在线缓存已勾选应用",
+    live_log: "实时运行日志",
+    copy_log: "复制日志",
+    save_log: "保存日志",
+    disclaimer: "<strong>免责声明：</strong>非官方社区工具，与 Sony 或 PlayStation 无关。解锁或刷机存在数据丢失或变砖风险（不支持 128 GB 版本，强行解锁会变砖）。不内置任何 Sony 固件或付费 APK，全部直接从原作者下载。标注 <strong>Untested</strong> 的项目尚未在真机完成全流程验证。",
+    needs_list: "<li>初代 16 GB Portal (<code>CFI-Y1000 / 1001 / 1016</code>)，系统版本 <strong>7.3.0 或更低</strong></li><li>永久解锁需保持<strong>电量 ≥ 60%</strong></li><li><strong>约 10 GB 可用磁盘空间</strong>及支持 AP 模式的无线网卡（或同局域网 HTTP 代理）</li><li>支持数据传输的 <strong>USB-C 数据线</strong>（用于 Android 15 刷入与 USB 工具）</li>",
+  },
+};
+
+let currentLang = "en";
+
+function t(key) {
+  const dict = I18N[currentLang] || I18N.en;
+  return dict[key] || I18N.en[key] || key;
+}
+
+function applyI18n() {
+  document.documentElement.lang = currentLang;
+  const sel = document.getElementById("langSelect");
+  if (sel && sel.value !== currentLang) sel.value = currentLang;
+  document.querySelectorAll("[data-i18n]").forEach(el => {
+    const key = el.getAttribute("data-i18n");
+    if (key) el.textContent = t(key);
+  });
+  document.querySelectorAll("[data-i18n-html]").forEach(el => {
+    const key = el.getAttribute("data-i18n-html");
+    if (key) el.innerHTML = t(key);
+  });
+  if (preflight) {
+    syncPrepButtons();
+  }
+}
+
+function setLanguage(lang) {
+  currentLang = I18N[lang] ? lang : "en";
+  try { localStorage.setItem("portall_lang", currentLang); } catch {}
+  applyI18n();
+}
+
+(function initLanguage() {
+  try {
+    const saved = localStorage.getItem("portall_lang");
+    if (saved && I18N[saved]) currentLang = saved;
+  } catch {}
+  applyI18n();
+})();
+
 function jumpLogLatest() {
   const box = document.getElementById("logBox");
   box.scrollTop = box.scrollHeight;
@@ -5283,6 +5871,15 @@ class WizardHandler(BaseHTTPRequestHandler):
             return {}
         return json.loads(self.rfile.read(length).decode("utf-8"))
 
+    def _check_token_or_query(self, parsed):
+        if self.headers.get("X-Qhen-Token") == SESSION_TOKEN:
+            return True
+        qs = urllib.parse.parse_qs(parsed.query)
+        if qs.get("token", [""])[0] == SESSION_TOKEN:
+            return True
+        self._send_json(403, {"error": "Invalid session token."})
+        return False
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/":
@@ -5298,6 +5895,37 @@ class WizardHandler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(parsed.query)
             since = int(qs.get("since", ["0"])[0])
             self._send_json(200, ENGINE.snapshot(since=since))
+        elif parsed.path == "/api/download_log":
+            if not self._check_token_or_query(parsed):
+                return
+            raw = ENGINE.format_session_log().encode("utf-8")
+            mode = re.sub(r"[^A-Za-z0-9_-]+", "_", ENGINE.mode or "session")
+            fname = f"portall-{mode}-{time.strftime('%Y%m%d-%H%M%S')}.log"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+        elif parsed.path == "/api/download_decrypted_zip":
+            if not self._check_token_or_query(parsed):
+                return
+            if not (DECRYPTED_ZIP.is_file() and zipfile.is_zipfile(DECRYPTED_ZIP)):
+                self._send_json(404, {"error": "Decrypted PS_Portal_remote_player_8.0.0.zip not found."})
+                return
+            size = DECRYPTED_ZIP.stat().st_size
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", 'attachment; filename="PS_Portal_remote_player_8.0.0.zip"')
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            with DECRYPTED_ZIP.open("rb") as f:
+                while True:
+                    chunk = f.read(256 * 1024)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+            save_ui_meta_key("backup_800_at", time.strftime("%Y-%m-%d %H:%M"))
         else:
             self._send_json(404, {"error": "Not found"})
 
