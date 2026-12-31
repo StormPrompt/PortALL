@@ -1,5 +1,12 @@
 # PortALL
 
+[![Release](https://img.shields.io/github/v/release/StormPrompt/PortALL?style=flat)](https://github.com/StormPrompt/PortALL/releases/latest)
+[![Stars](https://img.shields.io/github/stars/StormPrompt/PortALL?style=flat)](https://github.com/StormPrompt/PortALL/stargazers)
+[![Downloads](https://img.shields.io/github/downloads/StormPrompt/PortALL/total?style=flat)](https://github.com/StormPrompt/PortALL/releases)
+[![License: MIT](https://img.shields.io/github/license/StormPrompt/PortALL?style=flat)](LICENSE)
+![Python 3](https://img.shields.io/badge/Python-3%20(Zero%20Deps)-3776AB)
+![Platform](https://img.shields.io/badge/Platform-Linux%20x86__64%20%7C%20Live%20USB-4c7a57)
+
 **Single-file, zero-dependency Python 3 local web wizard for PlayStation Portal (`Q-HEN` & `qLiteOut`).**
 
 PortALL wraps [TheOfficialFloW/Q-HEN](https://github.com/TheOfficialFloW/Q-HEN) and [milh0usec/psportal-6.0.0-root](https://github.com/milh0usec/psportal-6.0.0-root) in a guided localhost web interface (`http://127.0.0.1:8765`) with an **offline air-gapped Wi-Fi hotspot**, a **mandatory hardware & battery Safety Gate**, a **free open-source app catalog**, and post-unlock USB tools.
