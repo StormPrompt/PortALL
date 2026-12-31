@@ -9,6 +9,39 @@ PortALL wraps [TheOfficialFloW/Q-HEN](https://github.com/TheOfficialFloW/Q-HEN) 
 > - **Supported hardware ONLY:** Original **16 GB** PlayStation Portal (`CFI-Y1000`, `CFI-Y1001`, `CFI-Y1016`) on stock firmware **`6.0.0`–`7.3.0`** (factory `<6.0.0` devices must safely update to `6.0.0` via Q-HEN's proxy first — never connect to unproxied Wi-Fi).
 > - **128 GB models (`CFI-Y2100`, `CFI-Y2105`, `CFIJ-18100`) are UNSUPPORTED and will brick.** PortALL automatically detects and hard-blocks them at the Safety Gate.
 > - **No Sony firmware, keys, or paid APKs are bundled.** All upstream binaries, firmware, GSIs, and open-source APKs download directly from their original authors' servers so creators keep full credit and download counts.
+> - **LLM-Assisted Development:** PortALL's Python wrapper, web UI, and docs were built with LLM assistance and verified via a 20-test local simulator plus real-hardware testing on a Linux Mint 27 Live USB (`7.3.0` Portal). All underlying exploit, bootloader unlock, and Android 15 GSI binaries come directly from upstream [Q-HEN](https://github.com/TheOfficialFloW/Q-HEN) (SHA-256 verified) and [psportal-6.0.0-root](https://github.com/milh0usec/psportal-6.0.0-root).
+
+---
+
+## Quick Start
+
+**On Linux** (Ubuntu / Linux Mint / Debian / Pop!_OS):
+
+```bash
+wget -O portall.py https://raw.githubusercontent.com/StormPrompt/PortALL/main/portall.py && python3 portall.py
+```
+
+*(Or clone the repo: `git clone https://github.com/StormPrompt/PortALL && cd PortALL && python3 portall.py`)*
+
+1. PortALL opens in your browser at `http://127.0.0.1:8765`.
+2. Click **`1. First-Time Linux Setup (~1–2m)`** while online — installs host packages (`adb`, `fastboot`, `mitmproxy 12.3.1`, `e2fsprogs`, `dnsmasq-base`, etc.), fetches SHA-256-verified official Q-HEN prebuilt binaries, applies the hardened offline air-gap patch, and compiles only `qhen_serve` locally.
+3. Click **`2. Prepare Offline Cache (~3–6m)`** while online — caches Sony `8.0.0.pup` and Google's Android 15 GSI locally so you can perform the unlock completely offline.
+4. Pick a **Mode** or **Tool** and follow the on-screen step tracker.
+
+> **On Windows or macOS?** Boot a [Linux Mint 27 Live USB](#windows--macos-users-recommended-linux-mint-27-live-usb) (doesn't touch your existing OS) and run the exact same one-liner above.
+
+<details>
+<summary><strong>Useful CLI Flags</strong></summary>
+
+```bash
+python3 portall.py --help
+python3 portall.py --no-sudo                  # UI preview / LAN Proxy mode without sudo
+python3 portall.py --iface wlp0s20f3          # Pin a specific Wi-Fi interface for qhen_serve
+python3 portall.py --work-dir ~/portall-work  # Custom workspace directory
+python3 portall.py --port 8765 --no-browser   # Custom port / don't auto-open browser
+```
+
+</details>
 
 ---
 
@@ -54,31 +87,6 @@ PortALL wraps [TheOfficialFloW/Q-HEN](https://github.com/TheOfficialFloW/Q-HEN) 
 - **Wi-Fi adapter supporting AP mode** (recommended for the 100% offline air-gapped `PortALL` hotspot), **or** same-LAN Wi-Fi using the optional **LAN HTTP Proxy (`--proxy`)** toggle.
 - **Data-capable USB-C cable** for Android 15 sideloading and USB tools.
 - **At least 60% battery** on the PlayStation Portal before Permanent Unlock (plug into power if close).
-
----
-
-## Quick Start (Linux)
-
-```bash
-git clone https://github.com/StormPrompt/PortALL
-cd PortALL
-python3 portall.py
-```
-
-1. PortALL opens in your browser at `http://127.0.0.1:8765`.
-2. Click **`1. First-Time Linux Setup (~1–2m)`** while online — installs host packages (`adb`, `fastboot`, `mitmproxy 12.3.1`, `e2fsprogs`, `dnsmasq-base`, etc.), fetches SHA-256-verified official Q-HEN prebuilt binaries, applies the hardened offline air-gap patch to `qhen_serve`, and compiles only `qhen_serve` locally.
-3. Click **`2. Prepare Offline Cache (~3–6m)`** while online — caches Sony `8.0.0.pup` and Google's Android 15 GSI locally so you can perform the unlock completely offline.
-4. Pick a **Mode** or **Tool** and follow the on-screen step tracker.
-
-### Useful CLI Flags
-
-```bash
-python3 portall.py --help
-python3 portall.py --no-sudo                  # UI preview / LAN Proxy mode without sudo
-python3 portall.py --iface wlp0s20f3          # Pin a specific Wi-Fi interface for qhen_serve
-python3 portall.py --work-dir ~/portall-work  # Custom workspace directory
-python3 portall.py --port 8765 --no-browser   # Custom port / don't auto-open browser
-```
 
 ---
 
