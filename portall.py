@@ -2125,6 +2125,20 @@ class WizardEngine:
         else:
             self.log(f"Stock APK install flag status: {out.strip() or 'unknown'}", "warn")
 
+    def _restore_dualsense_usb_hub(self):
+        """Restore internal DualSense & PS Link USB hub after fw73 usbadb probe (RAM-only)."""
+        cmd = (
+            "P=/sys/devices/platform/soc/soc:qcom,usb-hub-data/hubPowerCtrl; "
+            "if [ -w \"$P\" ]; then "
+            "cur=$(cat \"$P\" 2>/dev/null); "
+            "if [ \"$cur\" = \"1\" ]; then echo 0 > \"$P\" 2>/dev/null; fi; "
+            "echo HUB=$(cat \"$P\" 2>/dev/null); "
+            "fi"
+        )
+        _, out = self.run_cmd(self.adb_cmd("shell", cmd), stream=False, check=False)
+        if "HUB=0" in out:
+            self.log("Restored internal DualSense & PS Link USB hub (hubPowerCtrl=0).", "ok")
+
     def list_third_party_pkgs(self):
         if self.mode == "temp_root":
             cmd = self.adb_cmd("shell", self._shell_as_shell_ctx("pm list packages -3"))
@@ -2634,6 +2648,7 @@ class WizardEngine:
                 self.stage_exploit()
                 self.run_offline_ap_and_jailbreak(use_proxy=use_proxy)
                 self.connect_root_adb()
+                self._restore_dualsense_usb_hub()
                 self._unlock_stock_apk_install()
                 for idx, apk_path in enumerate(queued_apks):
                     self.install_and_launch_apk(apk_path, auto_launch=(idx == len(queued_apks) - 1))
@@ -2643,7 +2658,7 @@ class WizardEngine:
                 self.set_banner(
                     "success",
                     "Temporary Root Active (Zero Permanent Changes)",
-                    "Install or switch apps below. When finished, hold Power (~2–3s) on the Portal and tap Power Off before clicking Stop Hotspot.",
+                    "Install or switch apps below. When finished, hold Power (~2–3s) on the Portal and tap Turn Off before clicking Stop Hotspot.",
                 )
 
             elif mode == "unlock":
@@ -2734,7 +2749,7 @@ class WizardEngine:
                     self.set_banner(
                         "warn",
                         "Bootloader Unlock Safely Cancelled",
-                        "Nothing permanent was modified. Hold Power (~2–3s) on the Portal and tap Power Off before walking away.",
+                        "Nothing permanent was modified. Hold Power (~2–3s) on the Portal and tap Turn Off before walking away.",
                     )
                     self.log("Bootloader unlock cancelled safely.", "warn")
                     return
@@ -3682,7 +3697,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
     <div class="card hidden" id="tempRootBox" style="border-color: var(--sage-border);">
       <strong>Active Temporary Root Session</strong>
-      <p class="subtitle" style="margin: 3px 0 10px;">Portal IP: <code id="trIp"></code> &bull; Zero permanent changes made. Install more APKs or switch between installed apps below. When finished, hold <strong>Power (~2–3s) &rarr; Power Off</strong> on the Portal before clicking <strong>Stop Hotspot</strong>.</p>
+      <p class="subtitle" style="margin: 3px 0 10px;">Portal IP: <code id="trIp"></code> &bull; Zero permanent changes made. Install more APKs or switch between installed apps below. When finished, hold <strong>Power (~2–3s) &rarr; Turn Off</strong> on the Portal before clicking <strong>Stop Hotspot</strong>.</p>
       <div class="row" style="margin-bottom: 10px;">
         <select id="localApkSelect" style="min-width: 240px;"></select>
         <button class="sage" onclick="tempRootAction('install_apk')">Install &amp; Launch APK</button>
@@ -4005,7 +4020,7 @@ function refreshProxyPreview() {
     disc.innerHTML = `<strong>Notes:</strong><ul>
       <li><strong>Open Browser:</strong> ${openStep}</li>
       <li><strong>Switching Apps:</strong> Check <strong>Portal Launcher</strong> above for a controller-driven home screen right on stock <code>6.0.0&ndash;7.3.0</code>, or use Page 3's <em>Install &amp; Launch APK</em> / <em>Launch Selected App</em> controls.</li>
-      <li><strong>Before Stopping:</strong> Hold <strong>Power (~2–3s) &rarr; Power Off</strong> on the Portal first so it cannot reconnect to saved home Wi-Fi.</li>
+      <li><strong>Before Stopping:</strong> Hold <strong>Power (~2–3s) &rarr; Turn Off</strong> on the Portal first so it cannot reconnect to saved home Wi-Fi.</li>
       <li><strong>Reversible:</strong> Root and wireless ADB run in RAM only and vanish on reboot.</li>
     </ul>`;
     return;

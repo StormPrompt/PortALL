@@ -132,7 +132,7 @@ python3 portall.py --port 8765 --no-browser   # Custom port / don't auto-open br
 
 ## Temporary Root & Android 15 Tips
 
-- **Clean shutdown vs. force-reset (Temporary Root):** When finished with Temporary Root (or after cancelling at Step 7), hold **Power for ~2–3 seconds** until Sony's power menu appears and tap **Power Off** before stopping the `PortALL` hotspot. Only use the long ~10–15s forced hardware reset if the Portal screen freezes.
+- **Clean shutdown vs. force-reset (Temporary Root):** When finished with Temporary Root (or after cancelling at Step 7), hold **Power for ~2–3 seconds** until Sony's power menu appears (*Turn Off* / *Restart*) and tap **Turn Off** before stopping the `PortALL` hotspot. Only use the long ~10–15s forced hardware reset if the Portal screen freezes.
 - **Switching between multiple apps (Temporary Root):** Stock `6.0.0–7.3.0` does not have an Android home/recents bar. Installing **[Portal Launcher](https://github.com/kyozxx/Portal-Launcher)** (~100 KB, featured at the top of PortALL's Free App Catalog) gives you a clean, controller-driven home screen right on stock `6.0.0–7.3.0` — or use PortALL's **Install & Launch APK** and **Launch Selected App** controls. Installed APKs remain on `/data` across reboots (only root/ADB vanishes), so you can launch them right away on future sessions.
 - **LAN HTTP Proxy Wi-Fi setup:** On Portal firmware, **Set Up Manually** is at the **bottom of the Wi-Fi scan list** — never tap your Wi-Fi SSID directly (it auto-connects with no proxy fields). Once you set **Proxy = Use**, dismiss the keyboard and scroll down to tap Connect.
 - **Android 15 USB Hub Quick Settings tile:** On Q-HEN Android 15, the Quick Settings **USB Hub** tile defaults to **DualSense** (internal controller host mode), so your PC won't see the Portal over USB until you swipe down Quick Settings and flip **USB Hub → USB-C**. Flip it back to **DualSense** when done to restore built-in controller input.
@@ -149,7 +149,7 @@ The PlayStation Portal has **no public EDL firehose** and **no bootloader fastbo
 - **NEVER** pass `--no-wipe` when switching between stock firmware and GSI.
 - **NEVER** install official Sony `8.0.0+` OTA updates or `--unpatched` stock OTAs (PortALL never exposes `--unpatched`).
 - **NEVER** factory-reset the Portal mid-process or power it off during the 3 automatic unlock reboots.
-- **Prevent accidental stock updates:** When running Temporary Root or cancelling before unlock, hold **Power (~2–3s) → Power Off** on the Portal first before stopping the `PortALL` hotspot so it cannot auto-reconnect to saved home Wi-Fi.
+- **Prevent accidental stock updates:** When running Temporary Root or cancelling before unlock, hold **Power (~2–3s) → Turn Off** on the Portal first before stopping the `PortALL` hotspot so it cannot auto-reconnect to saved home Wi-Fi.
 
 ---
 
