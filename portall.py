@@ -16,11 +16,13 @@ import secrets
 import select
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
@@ -48,6 +50,19 @@ MITMPROXY_TAR_URL = (
     f"mitmproxy-{MITMPROXY_VERSION}-linux-x86_64.tar.gz"
 )
 QHEN_RELEASE_BASE = "https://github.com/TheOfficialFloW/Q-HEN/releases/latest/download"
+QHEN_ARCHIVE_CANDIDATES = (
+    ("Q-HEN.zip", "Q-HEN.zip.sha256"),
+    ("qhen-build.tar.gz", "qhen-build.tar.gz.sha256"),
+)
+QHEN_EXEC_BINS = (
+    "qhen_serve",
+    "qhen_ota_build",
+    "qhen_validate",
+    "qhen_pup_decrypt",
+    "qhen_unlock",
+    "qhen_init",
+    "qhen_unlock_init",
+)
 GSI_EXTENSIONS = (".zip", ".img", ".xz")
 PUP_800_URL = (
     "http://dwc.dl.playstation.net/dwc/prod/M1zrjgm2VFNiAdesQ9RJWXY5ILZkhE0o/"
@@ -360,6 +375,57 @@ def resolve_qhen_bin(name):
         if p.is_file():
             return p
     return None
+
+
+def extract_qhen_archive(archive_path, dest_dir):
+    """Safely extract Q-HEN.zip (or legacy qhen-build.tar.gz) preserving Unix executable bits."""
+    archive_path = pathlib.Path(archive_path)
+    dest_dir = pathlib.Path(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_resolved = dest_dir.resolve()
+
+    if archive_path.name.endswith(".zip"):
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            entries = zf.infolist()
+            for info in entries:
+                target = (dest_dir / info.filename).resolve()
+                if dest_resolved not in target.parents and target != dest_resolved:
+                    raise RuntimeError(f"Unsafe path in {archive_path.name}: {info.filename}")
+                mode = (info.external_attr >> 16) & 0o177777
+                if stat.S_ISLNK(mode):
+                    raise RuntimeError(f"Unsafe symlink in {archive_path.name}: {info.filename}")
+            for info in entries:
+                target = (dest_dir / info.filename).resolve()
+                if info.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info, "r") as src, target.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                perm = (info.external_attr >> 16) & 0o777
+                if perm:
+                    target.chmod(perm)
+                elif target.name in QHEN_EXEC_BINS:
+                    target.chmod(0o755)
+    else:
+        with tarfile.open(archive_path, "r:gz") as tf:
+            members = tf.getmembers()
+            for member in members:
+                target = (dest_dir / member.name).resolve()
+                if dest_resolved not in target.parents and target != dest_resolved:
+                    raise RuntimeError(f"Unsafe path in {archive_path.name}: {member.name}")
+                if member.issym() or member.islnk():
+                    raise RuntimeError(f"Unsafe link in {archive_path.name}: {member.name}")
+            tf.extractall(dest_dir)
+
+    for sub in ("build/host", "build/android"):
+        sub_dir = dest_dir / sub
+        if not sub_dir.is_dir():
+            continue
+        for bin_name in QHEN_EXEC_BINS:
+            p = sub_dir / bin_name
+            if p.is_file():
+                p.chmod(p.stat().st_mode | 0o755)
 
 
 def load_apk_meta():
@@ -1199,6 +1265,51 @@ class WizardEngine:
                 except OSError:
                     pass
 
+    def _fetch_qhen_prebuilt_binaries(self, release_base=None):
+        base = (release_base or QHEN_RELEASE_BASE).rstrip("/")
+        last_404 = None
+        for idx, (archive_name, sha_name) in enumerate(QHEN_ARCHIVE_CANDIDATES):
+            archive_path = WORK_DIR / archive_name
+            sha_path = WORK_DIR / sha_name
+            try:
+                try:
+                    self._download_file(
+                        f"{base}/{archive_name}",
+                        archive_path,
+                        label=f"official Q-HEN prebuilt binaries ({archive_name})",
+                        check_prep_cancel=True,
+                    )
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 404 and idx + 1 < len(QHEN_ARCHIVE_CANDIDATES):
+                        last_404 = exc
+                        continue
+                    raise
+                self._download_file(
+                    f"{base}/{sha_name}",
+                    sha_path,
+                    label=f"Q-HEN SHA-256 checksum ({sha_name})",
+                    check_prep_cancel=True,
+                    min_bytes=64,
+                )
+                sha_parts = sha_path.read_text(encoding="utf-8").strip().split()
+                expected_sha = sha_parts[0].lower() if sha_parts else ""
+                if len(expected_sha) != 64 or any(c not in "0123456789abcdef" for c in expected_sha):
+                    raise RuntimeError(
+                        f"Downloaded {sha_name} does not contain a valid SHA-256 digest."
+                    )
+                actual_sha = hashlib.sha256(archive_path.read_bytes()).hexdigest().lower()
+                if expected_sha != actual_sha:
+                    raise RuntimeError(f"{archive_name} SHA-256 mismatch ({actual_sha} != {expected_sha}).")
+                self.set_prep(True, f"Extracting verified {archive_name} binaries into build/...", "info")
+                extract_qhen_archive(archive_path, QHEN_DIR)
+                return archive_name
+            finally:
+                archive_path.unlink(missing_ok=True)
+                sha_path.unlink(missing_ok=True)
+        if last_404 is not None:
+            raise last_404
+        raise RuntimeError("Failed to download official Q-HEN prebuilt binaries.")
+
     def _download_file(self, url, dest, label=None, check_prep_cancel=False, min_bytes=10_000):
         dest = pathlib.Path(dest)
         tmp = dest.with_suffix(dest.suffix + ".part")
@@ -1453,42 +1564,7 @@ class WizardEngine:
                     for name in ("qhen_ota_build", "qhen_pup_decrypt", "qhen_unlock")
                 )
                 if missing_core:
-                    tar_path = WORK_DIR / "qhen-build.tar.gz"
-                    sha_path = WORK_DIR / "qhen-build.tar.gz.sha256"
-                    try:
-                        self._download_file(
-                            f"{QHEN_RELEASE_BASE}/qhen-build.tar.gz",
-                            tar_path,
-                            label="official Q-HEN prebuilt binaries",
-                            check_prep_cancel=True,
-                        )
-                        self._download_file(
-                            f"{QHEN_RELEASE_BASE}/qhen-build.tar.gz.sha256",
-                            sha_path,
-                            label="Q-HEN SHA-256 checksum",
-                            check_prep_cancel=True,
-                            min_bytes=64,
-                        )
-                        sha_parts = sha_path.read_text(encoding="utf-8").strip().split()
-                        expected_sha = sha_parts[0].lower() if sha_parts else ""
-                        if len(expected_sha) != 64 or any(c not in "0123456789abcdef" for c in expected_sha):
-                            raise RuntimeError(
-                                "Downloaded qhen-build.tar.gz.sha256 does not contain a valid SHA-256 digest."
-                            )
-                        actual_sha = hashlib.sha256(tar_path.read_bytes()).hexdigest().lower()
-                        if expected_sha != actual_sha:
-                            raise RuntimeError(f"qhen-build.tar.gz SHA-256 mismatch ({actual_sha} != {expected_sha}).")
-                        self.set_prep(True, "Extracting verified Q-HEN prebuilt binaries into build/...", "info")
-                        qhen_resolved = QHEN_DIR.resolve()
-                        with tarfile.open(tar_path, "r:gz") as tf:
-                            for member in tf.getmembers():
-                                dest_member = (QHEN_DIR / member.name).resolve()
-                                if qhen_resolved not in dest_member.parents and dest_member != qhen_resolved:
-                                    raise RuntimeError(f"Unsafe path in qhen-build.tar.gz: {member.name}")
-                            tf.extractall(QHEN_DIR)
-                    finally:
-                        tar_path.unlink(missing_ok=True)
-                        sha_path.unlink(missing_ok=True)
+                    self._fetch_qhen_prebuilt_binaries()
 
                 self.set_prep(True, "Applying hardened offline AP patch to qhen_serve (ap.rs & mitm.rs)...", "info")
                 apply_offline_patch_to_qhen(QHEN_DIR)

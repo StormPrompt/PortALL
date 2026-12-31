@@ -16,7 +16,7 @@ PortALL wraps [TheOfficialFloW/Q-HEN](https://github.com/TheOfficialFloW/Q-HEN) 
 > - **Supported hardware ONLY:** Original **16 GB** PlayStation Portal (`CFI-Y1000`, `CFI-Y1001`, `CFI-Y1016`) on stock firmware **`6.0.0`–`7.3.0`** (factory `<6.0.0` devices must safely update to `6.0.0` via Q-HEN's proxy first — never connect to unproxied Wi-Fi).
 > - **128 GB models (`CFI-Y2100`, `CFI-Y2105`, `CFIJ-18100`) are UNSUPPORTED and will brick.** PortALL automatically detects and hard-blocks them at the Safety Gate.
 > - **No Sony firmware, keys, or paid APKs are bundled.** All upstream binaries, firmware, GSIs, and open-source APKs download directly from their original authors' servers so creators keep full credit and download counts.
-> - **LLM-Assisted Development:** PortALL's Python wrapper, web UI, and docs were built with LLM assistance and verified via a 20-test local simulator plus real-hardware testing on a Linux Mint 27 Live USB (`7.3.0` Portal). All underlying exploit, bootloader unlock, and Android 15 GSI binaries come directly from upstream [Q-HEN](https://github.com/TheOfficialFloW/Q-HEN) (SHA-256 verified) and [psportal-6.0.0-root](https://github.com/milh0usec/psportal-6.0.0-root).
+> - **LLM-Assisted Development:** PortALL's Python wrapper, web UI, and docs were built with LLM assistance and verified via a 21-test local simulator plus real-hardware testing on a Linux Mint 27 Live USB (`7.3.0` Portal). All underlying exploit, bootloader unlock, and Android 15 GSI binaries come directly from upstream [Q-HEN](https://github.com/TheOfficialFloW/Q-HEN) (SHA-256 verified) and [psportal-6.0.0-root](https://github.com/milh0usec/psportal-6.0.0-root).
 
 ---
 
