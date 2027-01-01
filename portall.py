@@ -1963,13 +1963,25 @@ try {{
         throw 'Windows Mobile Hotspot started, but no 192.168.137.x adapter appeared.'
     }}
 
-    # Hard air-gap: disable kernel IPv4 forwarding on the hotspot adapter so clients cannot reach the internet
-    Set-NetIPInterface -InterfaceIndex $ap.InterfaceIndex -AddressFamily IPv4 -Forwarding Disabled
-    $fwd = [string](Get-NetIPInterface -InterfaceIndex $ap.InterfaceIndex -AddressFamily IPv4).Forwarding
-    if ($fwd -ne 'Disabled') {{
-        Await ($tm.StopTetheringAsync()) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult]) | Out-Null
-        throw ("Air-gap check failed: Forwarding on " + $ap.InterfaceAlias + " is '" + $fwd + "' instead of Disabled.")
+    # Hard air-gap: wait for Windows ICS to finish initializing, then disable IPv4 & IPv6 forwarding
+    # and re-verify after a settle window so ICS cannot silently flip Forwarding back to Enabled.
+    Start-Sleep -Seconds 4
+    $fwd4 = ''
+    $fwd6 = ''
+    for ($try = 0; $try -lt 3; $try++) {{
+        Set-NetIPInterface -InterfaceIndex $ap.InterfaceIndex -AddressFamily IPv4 -Forwarding Disabled
+        Set-NetIPInterface -InterfaceIndex $ap.InterfaceIndex -AddressFamily IPv6 -Forwarding Disabled -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 3
+        $fwd4 = [string](Get-NetIPInterface -InterfaceIndex $ap.InterfaceIndex -AddressFamily IPv4).Forwarding
+        $fwd6Obj = Get-NetIPInterface -InterfaceIndex $ap.InterfaceIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue
+        $fwd6 = if ($fwd6Obj) {{ [string]$fwd6Obj.Forwarding }} else {{ 'Disabled' }}
+        if ($fwd4 -eq 'Disabled' -and $fwd6 -eq 'Disabled') {{ break }}
     }}
+    if ($fwd4 -ne 'Disabled' -or $fwd6 -ne 'Disabled') {{
+        Await ($tm.StopTetheringAsync()) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult]) | Out-Null
+        throw ("Air-gap check failed: Windows ICS kept Forwarding enabled (IPv4=" + $fwd4 + ", IPv6=" + $fwd6 + "). Hotspot stopped for safety.")
+    }}
+    $fwd = $fwd4
 
     Remove-NetFirewallRule -DisplayName 'PortALL Q-HEN Proxy ({port_i})' -ErrorAction SilentlyContinue
     New-NetFirewallRule -DisplayName 'PortALL Q-HEN Proxy ({port_i})' -Direction Inbound -Protocol TCP -LocalPort {port_i} -RemoteAddress LocalSubnet -Action Allow | Out-Null
@@ -2024,6 +2036,49 @@ class WindowsOfflineHotspot:
         self.ap_ip = ""
         self.ssid = ""
         self.if_index = None
+        self._watchdog_stop = threading.Event()
+        self._watchdog_thread = None
+
+    def check_forwarding_disabled(self):
+        """Read-only check (no UAC) confirming IPv4 & IPv6 Forwarding remain Disabled on the hotspot adapter."""
+        if self.if_index is None:
+            return True, "no_index"
+        ps = find_powershell_exe()
+        if not ps:
+            return True, "no_ps"
+        cmd = (
+            f"$ifs = Get-NetIPInterface -InterfaceIndex {int(self.if_index)} -ErrorAction SilentlyContinue; "
+            "if (-not $ifs) { 'GONE' } else { ($ifs | ForEach-Object { $_.AddressFamily.ToString() + '=' + $_.Forwarding.ToString() }) -join ',' }"
+        )
+        try:
+            res = subprocess.run([ps, "-NoProfile", "-Command", cmd], capture_output=True, text=True, errors="replace", timeout=4)
+            out = (res.stdout or "").strip()
+            if not out or out == "GONE":
+                return True, out
+            if "Enabled" in out:
+                return False, out
+            return True, out
+        except Exception:
+            return True, "err"
+
+    def start_watchdog(self, on_breach):
+        """Monitor Forwarding state every 2.5s while hotspot is active; invoke on_breach if Windows flips it to Enabled."""
+        self._watchdog_stop.clear()
+
+        def _loop():
+            while not self._watchdog_stop.wait(2.5):
+                if not self.active:
+                    break
+                ok, detail = self.check_forwarding_disabled()
+                if not ok:
+                    try:
+                        on_breach(detail)
+                    except Exception:
+                        pass
+                    break
+
+        self._watchdog_thread = threading.Thread(target=_loop, daemon=True)
+        self._watchdog_thread.start()
 
     def _run_elevated_ps1(self, ps1_path, timeout=60):
         ps = find_powershell_exe()
@@ -2080,6 +2135,7 @@ class WindowsOfflineHotspot:
             res_path.unlink(missing_ok=True)
 
     def stop(self):
+        self._watchdog_stop.set()
         if not self.active and self.if_index is None:
             return
         ps1_path = self.work_dir / "portall_win_hotspot_stop.ps1"
@@ -4066,6 +4122,7 @@ class WizardEngine:
             self.log("Starting air-gapped Windows Mobile Hotspot (Forwarding=Disabled)...", "info")
             self.win_hotspot = WindowsOfflineHotspot(WORK_DIR, platform_mode="windows")
             hs_info = self.win_hotspot.start(port=8080)
+            self.win_hotspot.start_watchdog(self._on_win_hotspot_airgap_breach)
             self.log(
                 f"Windows air-gapped hotspot ready: SSID='{hs_info['ssid']}' IP={hs_info['ap_ip']} (Forwarding={hs_info['forwarding']}).",
                 "ok",
@@ -4170,6 +4227,20 @@ class WizardEngine:
         if not shell_ok:
             raise RuntimeError("Native offline proxy stopped before SHELL_OK was received.")
 
+    def _on_win_hotspot_airgap_breach(self, detail):
+        self.log(f"AIR-GAP ALERT: Windows re-enabled Hotspot Forwarding ({detail})! Stopping hotspot immediately for safety.", "error")
+        self.cancel_event.set()
+        self.stop_qserve()
+        with self.lock:
+            self.status = "error"
+            if self.started_at and self.ended_at is None:
+                self.ended_at = time.time()
+            self.banner = {
+                "tone": "danger",
+                "title": "Hotspot Stopped for Safety (Windows Re-Enabled Forwarding)",
+                "message": f"Windows flipped Hotspot Forwarding back to Enabled ({detail}). PortALL immediately shut down the hotspot to keep your Portal offline. Use an offline router (LAN HTTP Proxy) or Linux Live USB instead.",
+            }
+
     def run_offline_ap_and_jailbreak(self, use_proxy=False):
         pmode = detect_platform_mode()
         if pmode == "windows":
@@ -4202,6 +4273,7 @@ class WizardEngine:
                 nat_mode=detect_wsl_nat_mode(),
                 port=8080,
             )
+            self.win_hotspot.start_watchdog(self._on_win_hotspot_airgap_breach)
             self.log(
                 f"Windows air-gapped hotspot ready: SSID='{hs_info['ssid']}' IP={hs_info['ap_ip']} (Forwarding={hs_info['forwarding']}).",
                 "ok",
@@ -7739,10 +7811,10 @@ function syncPrepButtons() {
   const btnRef = document.getElementById("btnRefreshChecks");
   if (btnRef) {
     if (lastCheckedAt) {
-      btnRef.className = "small sage";
+      btnRef.className = "small sage adv-only";
       btnRef.textContent = `✓ ${t("btn_checked_short")} (${lastCheckedAt})`;
     } else {
-      btnRef.className = "secondary small";
+      btnRef.className = "secondary small adv-only";
       btnRef.textContent = t("btn_refresh");
     }
   }
