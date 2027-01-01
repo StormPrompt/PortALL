@@ -50,6 +50,7 @@ QREMOTELAN_META = QREMOTELAN_DIR / ".portall_tag"
 PLATFORM_TOOLS_DIR = WORK_DIR / "platform-tools"
 WIN_PLATFORM_TOOLS_DIR = WORK_DIR / "win-platform-tools"
 MITMPROXY_DIR = WORK_DIR / "mitmproxy"
+WIDEVINE_DIR = WORK_DIR / "widevine"
 SESSION_TOKEN = secrets.token_hex(16)
 
 MIN_DISK_GB = 10
@@ -179,7 +180,7 @@ FREE_APP_CATALOG = [
         "name": "Portal Launcher",
         "author": "kyozxx",
         "category": "Portal Home Screen",
-        "desc": "Lightweight (~100 KB) controller-first home screen. Works on both Q-HEN Android 15 and stock Temporary Root.",
+        "desc": "Lightweight controller-first home screen. Works on both Q-HEN Android 15 and stock Temporary Root.",
         "est_mb": 0.1,
         "recommended": True,
         "source": "github",
@@ -237,7 +238,7 @@ FREE_APP_CATALOG = [
         "name": "PS5Upload",
         "author": "phantomptr",
         "category": "Jailbroken PS5 + Remote Play",
-        "desc": "All-in-one jailbroken PS5 companion with built-in Remote Play (no PSN required; v14.0.22+ adds native Portal controls & adaptive triggers).",
+        "desc": "All-in-one jailbroken PS5 companion with built-in Remote Play (no PSN required; v14.0.25+ adds native Portal controls, adaptive triggers & fine voice-coil haptics).",
         "est_mb": 22,
         "source": "github",
         "repo": "phantomptr/ps5upload",
@@ -420,7 +421,7 @@ PORTAL_INJECT_SCRIPT = r"""<script>
 
 
 def set_work_dir(path_str):
-    global WORK_DIR, QHEN_DIR, CACHE_DIR, APK_DIR, META_FILE, UI_META_FILE, DECRYPTED_ZIP, LOGS_DIR, QREMOTELAN_DIR, QREMOTELAN_META, PLATFORM_TOOLS_DIR, WIN_PLATFORM_TOOLS_DIR, MITMPROXY_DIR
+    global WORK_DIR, QHEN_DIR, CACHE_DIR, APK_DIR, META_FILE, UI_META_FILE, DECRYPTED_ZIP, LOGS_DIR, QREMOTELAN_DIR, QREMOTELAN_META, PLATFORM_TOOLS_DIR, WIN_PLATFORM_TOOLS_DIR, MITMPROXY_DIR, WIDEVINE_DIR
     WORK_DIR = pathlib.Path(path_str).expanduser().resolve()
     QHEN_DIR = WORK_DIR / "Q-HEN"
     CACHE_DIR = WORK_DIR / "offline-cache"
@@ -434,6 +435,63 @@ def set_work_dir(path_str):
     PLATFORM_TOOLS_DIR = WORK_DIR / "platform-tools"
     WIN_PLATFORM_TOOLS_DIR = WORK_DIR / "win-platform-tools"
     MITMPROXY_DIR = WORK_DIR / "mitmproxy"
+    WIDEVINE_DIR = WORK_DIR / "widevine"
+
+
+def list_widevine_files():
+    if not WIDEVINE_DIR.is_dir():
+        return []
+    out = []
+    for p in sorted(WIDEVINE_DIR.iterdir(), key=lambda x: x.name.lower()):
+        if p.is_file() and not p.name.endswith(".part") and not p.name.startswith("."):
+            out.append(p.name)
+    return out
+
+
+def resolve_widevine_path(raw_path):
+    """Validate a user-supplied arm64 Widevine AIDL ELF binary for Q-HEN --widevine (never bundled)."""
+    txt = str(raw_path or "").strip()
+    if not txt:
+        return None
+    cand = pathlib.Path(txt).expanduser()
+    if not cand.is_absolute():
+        if "/" in txt or "\\" in txt or ".." in cand.parts:
+            raise RuntimeError("Invalid Widevine binary name. Select a staged file or provide an absolute path.")
+        cand = (WIDEVINE_DIR / txt).resolve()
+        if WIDEVINE_DIR.resolve() not in cand.parents:
+            raise RuntimeError("Invalid Widevine binary path.")
+    else:
+        cand = cand.resolve()
+    if not cand.is_file():
+        raise RuntimeError(f"Widevine binary not found: {cand}")
+    size = cand.stat().st_size
+    if size < 1024 or size > 64 * 1024 * 1024:
+        raise RuntimeError("Widevine binary file size is out of expected range (1 KB to 64 MB).")
+    with cand.open("rb") as f:
+        magic = f.read(4)
+    if magic != b"\x7fELF":
+        raise RuntimeError("Selected Widevine file is not an ELF binary (expected an arm64 Widevine AIDL DRM service binary).")
+    return cand
+
+
+def build_qhen_ota_gsi_cmd(ota_bin, gsi_img, decrypted_zip, out_path, images_only=False, no_wipe=False, widevine_path=None):
+    """Construct a qhen_ota_build --gsi command with optional validated --widevine <PATH>."""
+    if images_only and no_wipe:
+        raise RuntimeError("Cannot combine --images and --no-wipe.")
+    cmd = [ota_bin, "--gsi"]
+    if images_only:
+        cmd.append("--images")
+    elif no_wipe:
+        cmd.append("--no-wipe")
+    wv = resolve_widevine_path(widevine_path) if widevine_path else None
+    if wv is not None:
+        cmd.extend(["--widevine", str(wv)])
+    cmd.extend([
+        "--system-img", gsi_img,
+        "-i", decrypted_zip,
+        "-o", out_path,
+    ])
+    return cmd
 
 
 def resolve_qhen_bin(name):
@@ -1726,7 +1784,7 @@ class NativeOfflineMitmProxy:
             pass
         return None
 
-    def start(self, spawn_mitm=True):
+    def start(self, spawn_mitm=True, announce_ip=None):
         owner = self
 
         class _AssetHandler(BaseHTTPRequestHandler):
@@ -1866,7 +1924,7 @@ class NativeOfflineMitmProxy:
 
             self.mitm_thread = threading.Thread(target=_read_mitm, daemon=True)
             self.mitm_thread.start()
-            lan_ip = detect_lan_ipv4()
+            lan_ip = announce_ip or detect_lan_ipv4()
             self._emit(f"[+] Air-gapped offline proxy listening on 0.0.0.0:{self.proxy_port} (asset server 127.0.0.1:{self.asset_port})")
             self._emit(f"Configure HTTP proxy on Portal: {lan_ip}:{self.proxy_port}")
 
@@ -2290,6 +2348,8 @@ def check_preflight():
         "ui_mode": ui_mode,
         "work_dir": str(WORK_DIR),
         "apk_dir": str(APK_DIR),
+        "widevine_dir": str(WIDEVINE_DIR),
+        "widevine_files": list_widevine_files(),
         "qhen_dir": QHEN_DIR.is_dir(),
         "qhen_serve": bool(qserve_bin),
         "qhen_layout": "build/" if (qserve_bin and "/build/" in str(qserve_bin)) else ("legacy" if qserve_bin else "none"),
@@ -4147,7 +4207,7 @@ class WizardEngine:
             log_path=log_path,
         )
         self.log(f"Starting native air-gapped offline proxy ({pathlib.Path(mitm_bin).name} --emudhra; QHEN_OFFLINE=1)...", "info")
-        self.native_proxy.start(spawn_mitm=True)
+        self.native_proxy.start(spawn_mitm=True, announce_ip=(hs_info["ap_ip"] if hs_info else None))
 
         index_seen_at = None
         warned_stall = False
@@ -5266,7 +5326,11 @@ class WizardEngine:
         use_proxy = bool(options.get("use_proxy", False))
         update_method = options.get("update_method", "sideload")
         extra_action = options.get("extra_action", "create")
+        widevine_raw = (options.get("widevine_path") or "").strip()
         try:
+            widevine_bin = resolve_widevine_path(widevine_raw) if (widevine_raw and mode in ("unlock", "update")) else None
+            if widevine_bin is not None:
+                self.log(f"Optional Widevine L3 binary enabled (--widevine): {widevine_bin.name}", "info")
             files = find_cached_files()
             ota_bin = resolve_qhen_bin("qhen_ota_build")
 
@@ -5441,13 +5505,13 @@ class WizardEngine:
 
                 self.set_milestone("build", "active")
                 out_ota = QHEN_DIR / "PS_Portal_remote_player_8.0.0_gsi.zip"
-                self.run_cmd([
-                    ota_bin,
-                    "--gsi",
-                    "--system-img", files["gsi"],
-                    "-i", DECRYPTED_ZIP,
-                    "-o", out_ota,
-                ], cwd=QHEN_DIR)
+                self.run_cmd(
+                    build_qhen_ota_gsi_cmd(
+                        ota_bin, files["gsi"], DECRYPTED_ZIP, out_ota,
+                        widevine_path=widevine_bin,
+                    ),
+                    cwd=QHEN_DIR,
+                )
                 self.set_milestone("build", "done")
                 self.stop_qserve()
                 self.wait_for_usb_sideload_and_flash(out_ota)
@@ -5482,13 +5546,13 @@ class WizardEngine:
                     img_dir = QHEN_DIR / "gsi_images"
                     if img_dir.exists():
                         shutil.rmtree(img_dir)
-                    self.run_cmd([
-                        ota_bin,
-                        "--gsi", "--images",
-                        "--system-img", files["gsi"],
-                        "-i", DECRYPTED_ZIP,
-                        "-o", img_dir,
-                    ], cwd=QHEN_DIR)
+                    self.run_cmd(
+                        build_qhen_ota_gsi_cmd(
+                            ota_bin, files["gsi"], DECRYPTED_ZIP, img_dir,
+                            images_only=True, widevine_path=widevine_bin,
+                        ),
+                        cwd=QHEN_DIR,
+                    )
                     sys_img = img_dir / "system.img"
                     vbmeta_sys_img = img_dir / "vbmeta_system.img"
                     if not sys_img.is_file() or not vbmeta_sys_img.is_file():
@@ -5519,13 +5583,13 @@ class WizardEngine:
                     self.set_milestone("build", "active")
                     self.set_banner("info", "Building No-Wipe Q-HEN Update (~2–3 min)", "Rebuilding Android 15 GSI with --no-wipe to keep your apps and data.")
                     out_ota = QHEN_DIR / "PS_Portal_remote_player_8.0.0_gsi_nowipe.zip"
-                    self.run_cmd([
-                        ota_bin,
-                        "--gsi", "--no-wipe",
-                        "--system-img", files["gsi"],
-                        "-i", DECRYPTED_ZIP,
-                        "-o", out_ota,
-                    ], cwd=QHEN_DIR)
+                    self.run_cmd(
+                        build_qhen_ota_gsi_cmd(
+                            ota_bin, files["gsi"], DECRYPTED_ZIP, out_ota,
+                            no_wipe=True, widevine_path=widevine_bin,
+                        ),
+                        cwd=QHEN_DIR,
+                    )
                     self.set_milestone("build", "done")
                     self.wait_for_usb_sideload_and_flash(out_ota)
 
@@ -6001,6 +6065,66 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .log-live { color: #cbd5e1; }
   .hidden { display: none; }
   body.ui-simple .adv-only { display: none !important; }
+  body.ui-advanced .simple-only { display: none !important; }
+  .feynman-box { margin-top: 10px; padding: 11px 14px; border-radius: 10px; background: rgba(59, 130, 246, 0.11); border: 1px solid rgba(96, 165, 250, 0.38); font-size: 0.83rem; line-height: 1.5; color: #e2ecff; }
+  .feynman-tagline { margin-top: 8px; font-size: 0.85rem; color: #dbeafe; line-height: 1.45; }
+  .drawer-stack { display: flex; flex-direction: column; gap: 7px; margin-top: 9px; }
+  details.layer-drawer { background: rgba(15, 23, 42, 0.62); border: 1px solid rgba(96, 165, 250, 0.34); border-radius: 9px; padding: 8px 12px; }
+  details.layer-drawer.warn-drawer { border-color: rgba(217, 155, 45, 0.38); background: rgba(251, 191, 36, 0.06); }
+  details.layer-drawer > summary { cursor: pointer; font-size: 0.82rem; font-weight: 600; color: #dbeafe; list-style-position: outside; margin-left: 14px; }
+  details.layer-drawer.warn-drawer > summary { color: #f3d285; }
+  details.layer-drawer[open] > summary { margin-bottom: 8px; }
+  body.ui-advanced details.layer-drawer.adv-flat { background: transparent; border: 0; padding: 0; }
+  body.ui-advanced details.layer-drawer.adv-flat > summary { display: none; }
+  .feynman-box strong { color: #dbeafe; }
+  .feynman-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; margin-top: 6px; }
+  .feynman-step { background: rgba(15, 23, 42, 0.65); border: 1px solid rgba(96, 165, 250, 0.22); border-radius: 8px; padding: 8px 10px; font-size: 0.8rem; color: #cbd5e1; }
+  .feynman-step b { color: #93c5fd; display: block; margin-bottom: 2px; font-size: 0.81rem; }
+  .checkpoint-box { margin-top: 9px; padding: 8px 11px; border-radius: 8px; background: rgba(58, 125, 96, 0.16); border: 1px solid var(--sage-border); font-size: 0.8rem; color: #d6f2e2; line-height: 1.45; }
+  .guard-box { margin-top: 10px; padding: 10px 13px; border-radius: 10px; background: var(--amber-bg); border: 1px solid var(--amber-border); color: #f8e5ba; font-size: 0.83rem; line-height: 1.45; }
+  .messup-box { margin: 9px 0 0; padding: 10px 13px; border-radius: 9px; background: rgba(239, 68, 68, 0.13); border: 1px solid rgba(248, 113, 113, 0.55); border-left: 4px solid #f87171; color: #fee2e2; font-size: 0.82rem; line-height: 1.48; }
+  .messup-box strong.messup-head { display: block; color: #fca5a5; font-size: 0.85rem; margin-bottom: 3px; letter-spacing: 0.01em; }
+  .messup-box ul { margin: 4px 0 0 18px; padding: 0; }
+  .messup-box li { margin-bottom: 2px; }
+  .error-help-box { margin-top: 9px; padding: 9px 11px; border-radius: 8px; background: rgba(15, 23, 42, 0.58); border: 1px solid rgba(252, 165, 165, 0.38); font-size: 0.82rem; color: #fee2e2; line-height: 1.45; }
+  .tools-toggle-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .modal-backdrop { position: fixed; inset: 0; background: rgba(7, 13, 25, 0.84); backdrop-filter: blur(4px); z-index: 999; display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .modal-backdrop.hidden { display: none; }
+  .modal-card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; max-width: 610px; width: 100%; max-height: 90vh; overflow-y: auto; padding: 18px 20px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55); }
+  .modal-card h2 { margin: 0 0 6px; font-size: 1.15rem; }
+  .modal-card ul { margin: 8px 0 12px 18px; padding: 0; font-size: 0.85rem; color: #dbeafe; line-height: 1.5; }
+  .modal-card li { margin-bottom: 5px; }
+  .quiz-wrap { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
+  .quiz-q { background: rgba(15, 23, 42, 0.65); border: 1px solid rgba(96, 165, 250, 0.22); border-radius: 9px; padding: 9px 11px; }
+  .quiz-q-title { font-size: 0.82rem; font-weight: 700; color: #dbeafe; margin-bottom: 6px; }
+  .quiz-opts { display: flex; flex-wrap: wrap; gap: 6px; }
+  .quiz-opt { background: var(--inner); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 5px 10px; font-size: 0.78rem; font-weight: 600; cursor: pointer; }
+  .quiz-opt:hover { border-color: #60a5fa; }
+  .quiz-opt.selected { background: var(--blue); border-color: #60a5fa; color: #fff; }
+  .quiz-verdict { border-radius: 9px; padding: 10px 12px; font-size: 0.82rem; line-height: 1.48; }
+  .quiz-verdict.ok { background: var(--sage-bg); border: 1px solid var(--sage-border); color: #d6f2e2; }
+  .quiz-verdict.warn { background: var(--amber-bg); border: 1px solid var(--amber-border); color: #f8e5ba; }
+  .quiz-verdict.bad { background: var(--red-bg); border: 1px solid var(--red-border); color: #fee2e2; }
+  .dry-banner { display: inline-block; padding: 4px 10px; border-radius: 999px; background: rgba(37, 99, 235, 0.22); border: 1px solid #60a5fa; color: #bfdbfe; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; margin-bottom: 10px; }
+  .dry-step-do { background: var(--inner); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; font-size: 0.84rem; color: #eef2f6; line-height: 1.5; margin-top: 8px; }
+  .dry-dots { display: flex; gap: 5px; align-items: center; }
+  .dry-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border); }
+  .dry-dot.active { background: #60a5fa; width: 20px; border-radius: 999px; }
+  .dry-dot.done { background: var(--sage-btn); }
+  .welcome-wrap { max-width: 700px; margin: 26px auto 0; }
+  .welcome-card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 22px 24px; }
+  .welcome-card h2 { margin: 0 0 6px; font-size: 1.2rem; }
+  .welcome-card ul { margin: 10px 0 14px 18px; padding: 0; font-size: 0.86rem; color: #dbeafe; line-height: 1.55; }
+  .welcome-card li { margin-bottom: 6px; }
+  .route-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin-top: 12px; }
+  .route-card { background: var(--inner); border: 1px solid var(--border); border-radius: 11px; padding: 13px 14px; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 5px; transition: border-color 0.15s, background 0.15s; }
+  .route-card:hover { border-color: #60a5fa; background: #162440; }
+  .route-card.rec { border-color: var(--sage-border); background: rgba(58, 125, 96, 0.12); }
+  .route-card.rec:hover { border-color: #6ee7b7; background: rgba(58, 125, 96, 0.22); }
+  .route-card strong { font-size: 0.96rem; color: var(--text); }
+  .route-card span { font-size: 0.8rem; color: var(--muted); line-height: 1.45; }
+  .guided-card { margin-top: 10px; padding: 13px 15px; border-radius: 11px; background: rgba(15, 23, 42, 0.68); border: 1px solid rgba(96, 165, 250, 0.34); }
+  .guided-skip-bar { margin-top: 10px; padding: 9px 11px; border-radius: 8px; background: rgba(15, 23, 42, 0.58); border: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
   .mode-toggle { display: inline-flex; background: var(--inner); border: 1px solid var(--border); border-radius: 8px; padding: 2px; gap: 2px; }
   .mode-toggle .mt-btn { background: transparent; color: var(--muted); border: 0; border-radius: 6px; padding: 4px 10px; font-size: 0.76rem; font-weight: 600; cursor: pointer; }
   .mode-toggle .mt-btn.active { background: var(--blue); color: #fff; }
@@ -6009,6 +6133,64 @@ HTML_PAGE = r"""<!DOCTYPE html>
 </head>
 <body class="ui-simple">
 <div class="wrap">
+
+  <!-- ======================================================== -->
+  <!-- PAGE 0: FULL-PAGE WELCOME, DISCLAIMER & ROUTE CHOICE     -->
+  <!-- ======================================================== -->
+  <div id="viewWelcome" class="hidden">
+    <div class="welcome-wrap">
+      <div class="welcome-card" style="border-color: var(--amber-border);">
+        <div class="hero-top" style="margin-bottom: 12px;">
+          <div>
+            <h1>PortALL</h1>
+            <div class="subtitle" data-i18n="subtitle">Offline-capable PlayStation Portal wizard</div>
+          </div>
+          <div class="row">
+            <button type="button" class="secondary small hidden" id="btnCloseDisclaimer" onclick="closeDisclaimerModal()">&larr; Return to Home</button>
+          </div>
+        </div>
+
+        <div id="onboardStep1">
+          <h2 id="disclaimerModalTitle" style="color: var(--amber-text);">Before You Begin: Important Disclaimer</h2>
+          <div class="notice-disclaimer" style="margin: 10px 0 12px;" data-i18n-html="disclaimer">
+            <strong>Disclaimer:</strong> Unofficial community tool, not affiliated with Sony or PlayStation. Provided as-is. Unlocking or flashing firmware risks data loss or bricking (128 GB models are unsupported and will brick). No Sony firmware or paid APKs are bundled; all files download directly from their original authors. Items marked <strong>Untested</strong> have not yet been verified end-to-end on real hardware.
+          </div>
+          <ul>
+            <li><strong>Supported hardware ONLY:</strong> Original <strong>16 GB</strong> PlayStation Portal (<code>CFI-Y1000 / 1001 / 1016</code>) on firmware <strong>7.3.0 or earlier</strong>. Portals on <strong>8.0.0+</strong> do not work yet, and <strong>128 GB models</strong> will brick if unlocked.</li>
+            <li><strong>Temporary vs. Permanent:</strong> <strong>Try Apps Safely (Temporary Root)</strong> runs in RAM only with zero brick risk and reverts on reboot. <strong>Permanent Unlock (Android 15)</strong> modifies the bootloader and pauses at Step 7 to verify your Portal first.</li>
+            <li><strong>Clean downloads:</strong> PortALL never bundles Sony firmware, DRM binaries, or paid APKs. Everything fetches directly from its original author.</li>
+          </ul>
+          <div class="row" style="justify-content: flex-end; margin-top: 14px;">
+            <button type="button" class="sage" id="btnAcceptDisclaimer" onclick="advanceOnboardingToRoute()">I Understand, Continue &rarr;</button>
+          </div>
+        </div>
+
+        <div id="onboardStep2" class="hidden">
+          <h2 style="color: #dbeafe;">Choose How You Want to Use PortALL</h2>
+          <div class="subtitle" style="margin-bottom: 4px;">You can switch between Guided and Advanced anytime in the top-right bar.</div>
+          <div class="route-grid">
+            <button type="button" class="route-card rec" id="btnRouteGuided" onclick="finishOnboarding('simple')">
+              <div class="row" style="justify-content: space-between; width: 100%;">
+                <strong>Guided Setup</strong>
+                <span class="badge safe">Recommended</span>
+              </div>
+              <span>Checks your Portal model and version step by step, shows only the option that fits your Portal, and includes Dry Previews.</span>
+            </button>
+            <button type="button" class="route-card" id="btnRouteAdvanced" onclick="finishOnboarding('advanced')">
+              <div class="row" style="justify-content: space-between; width: 100%;">
+                <strong>Advanced Dashboard</strong>
+                <span class="badge usb">Power Users</span>
+              </div>
+              <span>Skips the guide and opens all 8 modes &amp; tools immediately with full system checks, <code>qRemoteLan</code>, Widevine L3, and live logs.</span>
+            </button>
+          </div>
+          <div class="row" style="justify-content: flex-start; margin-top: 14px;">
+            <button type="button" class="secondary small" onclick="backToDisclaimerStep()">&larr; Back to Disclaimer</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- ======================================================== -->
   <!-- PAGE 1: PREPARE, DISCLAIMERS, MODES & TOOLS              -->
@@ -6021,8 +6203,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <div class="subtitle" data-i18n="subtitle">Offline-capable PlayStation Portal wizard</div>
         </div>
         <div class="row" style="gap: 8px;">
-          <div class="mode-toggle" id="uiModeToggle" role="group" aria-label="Interface Mode" title="Switch between Simple (plain-English) and Advanced (technical checks & logs)">
-            <button type="button" class="mt-btn active" id="btnUiSimple" onclick="setUiMode('simple')" data-i18n="ui_simple">Simple</button>
+          <div class="mode-toggle" id="uiModeToggle" role="group" aria-label="Interface Mode" title="Switch between Guided (step-by-step) and Advanced (full dashboard & logs)">
+            <button type="button" class="mt-btn active" id="btnUiSimple" onclick="setUiMode('simple')" data-i18n="ui_simple">Guided</button>
             <button type="button" class="mt-btn" id="btnUiAdvanced" onclick="setUiMode('advanced')" data-i18n="ui_advanced">Advanced</button>
           </div>
           <select id="langSelect" onchange="setLanguage(this.value)" title="Language" style="padding: 6px 8px; font-size: 0.78rem;">
@@ -6039,10 +6221,59 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </div>
       </div>
 
-      <div class="top-notices">
-        <div class="notice-disclaimer" data-i18n-html="disclaimer">
-          <strong>Disclaimer:</strong> Unofficial community tool, not affiliated with Sony or PlayStation. Provided as-is. Unlocking or flashing firmware risks data loss or bricking (128 GB models are unsupported and will brick). No Sony firmware or paid APKs are bundled; all files download directly from their original authors. Items marked <strong>Untested</strong> have not yet been verified end-to-end on real hardware.
+      <div class="feynman-tagline simple-only" id="feynmanTagline">
+        Let's check your PlayStation Portal first so PortALL only shows the options that safely fit your device.
+      </div>
+
+      <div class="guided-card simple-only" id="feynmanGuideBox">
+        <div class="row" style="justify-content: space-between; align-items: center; margin-bottom: 8px;">
+          <strong style="font-size: 0.92rem; color: #dbeafe;">Guided Compatibility Check</strong>
+          <div class="row" style="gap: 6px;">
+            <button type="button" class="secondary small" onclick="openDryPreview('temp_root')">Dry Preview: Safe Try</button>
+            <button type="button" class="secondary small" onclick="openDryPreview('unlock')">Dry Preview: Android 15</button>
+          </div>
         </div>
+        <div class="quiz-wrap">
+          <div class="quiz-q">
+            <div class="quiz-q-title">Step 1: Check your PlayStation Portal model <span style="font-weight:400; color:var(--muted);">(printed on the back of your Portal or on the box)</span></div>
+            <div class="quiz-opts" id="quizModelOpts">
+              <button type="button" class="quiz-opt" data-val="16gb" onclick="setQuizAnswer('model','16gb')">Original 16 GB (CFI-Y1000 / 1001 / 1016)</button>
+              <button type="button" class="quiz-opt" data-val="128gb" onclick="setQuizAnswer('model','128gb')">Newer 128 GB (CFI-Y2100 / 2105 / CFIJ-18100)</button>
+              <button type="button" class="quiz-opt" data-val="unsure" onclick="setQuizAnswer('model','unsure')">Not sure where to look</button>
+            </div>
+          </div>
+
+          <div class="quiz-q hidden" id="quizStepVer">
+            <div class="quiz-q-title">Step 2: Check your Portal software version <span style="font-weight:400; color:var(--muted);">(on Portal: Settings &rarr; System &rarr; System Software &rarr; System Software Information)</span></div>
+            <div class="quiz-opts" id="quizVerOpts">
+              <button type="button" class="quiz-opt" data-val="lt600" onclick="setQuizAnswer('ver','lt600')">Below 6.0.0</button>
+              <button type="button" class="quiz-opt" data-val="600_730" onclick="setQuizAnswer('ver','600_730')">6.0.0 to 7.3.0</button>
+              <button type="button" class="quiz-opt" data-val="800plus" onclick="setQuizAnswer('ver','800plus')">8.0.0 or newer</button>
+              <button type="button" class="quiz-opt" data-val="android15" onclick="setQuizAnswer('ver','android15')">Already on Android 15 (Q-HEN)</button>
+            </div>
+          </div>
+
+          <div class="quiz-verdict hidden" id="quizVerdict"></div>
+
+          <div class="row" style="justify-content: space-between; align-items: center; padding-top: 2px;">
+            <details class="layer-drawer" id="reqsDrawer" style="flex: 1; min-width: 240px;">
+              <summary>What You Need (16 GB Portal &le;7.3.0 &bull; 60% battery &bull; ~10 GB free &bull; USB-C cable)</summary>
+              <div class="notice-needs" style="margin-top: 6px;">
+                <strong data-i18n="what_you_need">What You Need:</strong>
+                <ul data-i18n-html="needs_list">
+                  <li>Original 16 GB Portal (<code>CFI-Y1000 / 1001 / 1016</code>) on firmware <strong>7.3.0 or earlier</strong></li>
+                  <li>At least <strong>60% battery</strong> for Permanent Unlock</li>
+                  <li><strong>~10 GB free disk space</strong> and a Wi-Fi card with AP mode (or same-LAN HTTP Proxy)</li>
+                  <li>Data-capable <strong>USB-C cable</strong> for Android 15 sideload &amp; USB tools</li>
+                </ul>
+              </div>
+            </details>
+            <button type="button" class="secondary small" id="btnGuidedToggleAll" onclick="toggleGuidedAllModes()">Show all modes</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="top-notices adv-only" id="advNoticesWrap">
         <div class="notice-needs">
           <strong data-i18n="what_you_need">What You Need:</strong>
           <ul data-i18n-html="needs_list">
@@ -6054,29 +6285,31 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </div>
       </div>
 
-      <hr class="divider" />
+      <div id="sysChecksSection">
+        <hr class="divider" />
 
-      <div class="sec-header" style="margin-bottom: 0;">
-        <div class="sec-title" style="font-size: 0.94rem;"><span data-i18n="sys_checks">System Checks &amp; Preparation</span></div>
-        <span class="subtitle adv-only" id="workDirLabel" style="margin: 0; font-size: 0.76rem;"></span>
-      </div>
-      <div class="status-grid" id="preflightPills">Loading checks...</div>
-      <div class="row" style="margin-top: 10px;">
-        <button class="small" id="btnFirstSetup" onclick="firstTimeSetup()">1. First-Time Linux Setup (~1–2m)</button>
-        <button class="small" id="btnPrepareCache" onclick="prepareCache()">2. Prepare Offline Cache (~3–6m)</button>
-        <button class="secondary small hidden" id="btnDesktopShortcut" onclick="createDesktopShortcut()">Desktop Shortcut</button>
-        <button class="secondary small hidden adv-only" id="btnUpdateUpstream" onclick="updateUpstream()" data-i18n="btn_update_upstream">Update Upstream</button>
-        <button class="secondary small hidden" id="btnBackupZip" onclick="downloadDecryptedZip()" data-i18n="btn_backup_zip">Backup 8.0.0.zip</button>
-        <button class="secondary small adv-only" id="btnRefreshChecks" onclick="refreshPreflight(true)" data-i18n="btn_refresh">Refresh Checks</button>
-      </div>
-      <div class="prep-bar hidden" id="prepBarHome">
-        <span class="prep-text"></span>
-        <button class="danger small hidden prep-cancel" onclick="cancelPrep()" data-i18n="cancel">Cancel</button>
+        <div class="sec-header" style="margin-bottom: 0;">
+          <div class="sec-title" style="font-size: 0.94rem;"><span data-i18n="sys_checks">System Checks &amp; Preparation</span></div>
+          <span class="subtitle adv-only" id="workDirLabel" style="margin: 0; font-size: 0.76rem;"></span>
+        </div>
+        <div class="status-grid" id="preflightPills">Loading checks...</div>
+        <div class="row" style="margin-top: 10px;">
+          <button class="small" id="btnFirstSetup" onclick="firstTimeSetup()">1. First-Time Linux Setup (~1–2m)</button>
+          <button class="small" id="btnPrepareCache" onclick="prepareCache()">2. Prepare Offline Cache (~3–6m)</button>
+          <button class="secondary small hidden" id="btnDesktopShortcut" onclick="createDesktopShortcut()">Desktop Shortcut</button>
+          <button class="secondary small hidden adv-only" id="btnUpdateUpstream" onclick="updateUpstream()" data-i18n="btn_update_upstream">Update Upstream</button>
+          <button class="secondary small hidden" id="btnBackupZip" onclick="downloadDecryptedZip()" data-i18n="btn_backup_zip">Backup 8.0.0.zip</button>
+          <button class="secondary small adv-only" id="btnRefreshChecks" onclick="refreshPreflight(true)" data-i18n="btn_refresh">Refresh Checks</button>
+        </div>
+        <div class="prep-bar hidden" id="prepBarHome">
+          <span class="prep-text"></span>
+          <button class="danger small hidden prep-cancel" onclick="cancelPrep()" data-i18n="cancel">Cancel</button>
+        </div>
       </div>
     </div>
 
     <!-- MODES: SAFE UPDATE 6.0.0 | TEMPORARY ROOT | PERMANENT UNLOCK -->
-    <div class="card">
+    <div class="card" id="modesCard">
       <div class="sec-header">
         <div class="sec-title"><span data-i18n="sec_modes">Modes</span></div>
         <span class="subtitle" style="margin: 0;" data-i18n="sec_modes_sub">For stock Portals (firmware &le;7.3.0)</span>
@@ -6137,13 +6370,16 @@ HTML_PAGE = r"""<!DOCTYPE html>
     </div>
 
     <!-- ANDROID 15 TOOLS (USB) -->
-    <div class="card">
+    <div class="card" id="toolsCard">
       <div class="sec-header">
-        <div class="sec-title"><span data-i18n="sec_tools">Android 15 Tools</span></div>
-        <span class="subtitle" style="margin: 0;" data-i18n="sec_tools_sub">USB utilities for permanently unlocked Portals only</span>
+        <div>
+          <div class="sec-title"><span data-i18n="sec_tools">Android 15 Tools</span></div>
+          <span class="subtitle" style="margin: 0;" data-i18n="sec_tools_sub">USB utilities for permanently unlocked Portals only</span>
+        </div>
+        <button type="button" class="secondary small simple-only" id="btnToggleTools" onclick="toggleAndroidTools()">Show 5 Android 15 Tools &blacktriangledown;</button>
       </div>
 
-      <div class="grid-3">
+      <div class="grid-3" id="androidToolsGrid">
         <div class="panel">
           <div>
             <h3 data-i18n="t_apps_title">Install Apps</h3>
@@ -6233,10 +6469,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
     <!-- COMPACT CREDITS FOOTER -->
     <div class="card" style="padding: 11px 16px;">
-      <details>
-        <summary data-i18n="credits_summary">Credits &amp; Upstream Projects (all tools and APKs download directly from their original authors)</summary>
-        <div class="credits-grid" id="creditsGrid"></div>
-      </details>
+      <div class="row" style="justify-content: space-between; align-items: flex-start; gap: 10px;">
+        <details style="flex: 1; min-width: 0;">
+          <summary data-i18n="credits_summary">Credits &amp; Upstream Projects (all tools and APKs download directly from their original authors)</summary>
+          <div class="credits-grid" id="creditsGrid"></div>
+        </details>
+        <button type="button" class="secondary small" id="btnViewDisclaimer" onclick="openDisclaimerModal(true)" style="flex-shrink: 0;">Welcome / Disclaimer</button>
+      </div>
     </div>
   </div>
 
@@ -6403,6 +6642,18 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </div>
         <pre id="wslFirewallCmdText" class="adv-only" style="margin: 8px 0 0; padding: 8px; border-radius: 8px; background: rgba(7, 13, 25, 0.75); color: #cbd5e1; font-size: 0.72rem; overflow-x: auto; white-space: pre-wrap; word-break: break-all;"></pre>
       </div>
+
+      <div class="hidden adv-only" id="optWidevineWrap" style="margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--border);">
+        <div style="font-size:0.84rem; font-weight:600; margin-bottom:4px;">Widevine L3 DRM Binary (Optional, Q-HEN <code>db83966+</code>)</div>
+        <div class="subtitle" style="font-size:0.77rem; margin-bottom:8px;">
+          Passes <code>--widevine &lt;PATH&gt;</code> to <code>qhen_ota_build --gsi</code> for software L3 DRM (e.g. Crunchyroll). Supply your own arm64 Widevine AIDL binary (not included or downloaded by PortALL). Rebuild without it to remove.
+        </div>
+        <div class="row" style="flex-wrap: nowrap; gap: 8px;">
+          <select id="widevineSelect" style="flex: 1; min-width: 0;"></select>
+          <input type="file" id="widevineUploadInput" class="hidden" onchange="uploadWidevineBin(this)" />
+          <button class="secondary small" id="btnAddWidevine" type="button" style="flex-shrink: 0; padding: 8px 12px;" onclick="document.getElementById('widevineUploadInput').click()">Choose Binary&hellip;</button>
+        </div>
+      </div>
     </div>
 
     <!-- OPTIONAL QREMOTELAN PANEL (shown for temp_root) -->
@@ -6444,16 +6695,34 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div class="card hidden" id="setupPermCard">
       <strong id="permCardHeading">Pre-Flight Check</strong>
       <div class="status-grid" id="setupPermPills"></div>
-      <div style="margin-top: 12px;">
-        <strong>What Will Happen Step-by-Step:</strong>
-        <ol class="step-preview" id="setupStepList"></ol>
-      </div>
+      <details class="layer-drawer adv-flat" id="setupStepDetails" style="margin-top: 11px;">
+        <summary>Show step-by-step preview</summary>
+        <div style="margin-top: 2px;">
+          <strong class="adv-only">What Will Happen Step-by-Step:</strong>
+          <ol class="step-preview" id="setupStepList"></ol>
+        </div>
+      </details>
     </div>
 
     <!-- MODE-SPECIFIC NOTES & LAUNCH -->
     <div class="card">
-      <div class="disclaimer-box" id="setupDisclaimers"></div>
+      <div class="messup-box hidden" id="setupMessupBox" style="margin-top: 0; margin-bottom: 10px;"></div>
+      <details class="layer-drawer warn-drawer adv-flat" id="setupNotesDetails">
+        <summary id="setupNotesSummary">Show extra notes &amp; safety details</summary>
+        <div class="disclaimer-box" id="setupDisclaimers"></div>
+      </details>
+      <div class="guard-box hidden" id="setupGuardBox">
+        <div class="row" style="justify-content: space-between; align-items: center; gap: 8px;">
+          <span id="setupGuardText"></span>
+          <button class="small" id="btnSetupGuardAction" type="button" onclick="runGuardAction()">Run Setup First</button>
+        </div>
+        <div class="prep-bar hidden" id="prepBarGuard" style="margin: 8px 0 0;">
+          <span class="prep-text"></span>
+          <button class="danger small hidden prep-cancel" onclick="cancelPrep()">Cancel</button>
+        </div>
+      </div>
       <div class="row" style="justify-content: flex-end; margin-top: 12px;">
+        <button type="button" class="secondary hidden" id="btnDryPreviewSetup" onclick="openDryPreview(setupMode)" style="margin-right: auto;">Practice Walkthrough (Dry Preview)</button>
         <button class="secondary" onclick="showView('home')">Cancel</button>
         <button class="sage" id="btnLaunchMode" onclick="launchConfiguredMode()">Start &rarr;</button>
       </div>
@@ -6484,6 +6753,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div class="banner info" id="bannerBox">
       <strong id="bannerTitle">Starting...</strong>
       <div id="bannerMsg">Preparing environment...</div>
+      <div class="error-help-box hidden" id="bannerErrorHelp">
+        <div class="row" style="justify-content: space-between; align-items: center; gap: 10px;">
+          <span id="bannerErrorTip"></span>
+          <button class="small secondary" type="button" onclick="saveLogDownloads()" data-i18n="save_downloads">Save to Downloads</button>
+        </div>
+      </div>
     </div>
 
     <div class="proxy-card hidden" id="proxyCheatCard">
@@ -6523,13 +6798,27 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div class="subtitle" style="font-size: 0.79rem; margin-top: 8px; color: #dbeafe;">
         <strong>Then:</strong> Dismiss the keyboard &rarr; scroll down &rarr; tap <strong>Connect</strong> &rarr; exit Settings &rarr; tap <strong>PS icon &rarr; Sign In Manually</strong> (or Legal Notices &rarr; Other Documents) &rarr; tap <strong>Jailbreak</strong> ONCE.
       </div>
+      <div class="messup-box">
+        <strong class="messup-head">Watch out: This is the #1 spot people mess up</strong>
+        <ul>
+          <li><strong>Do NOT tap your Wi-Fi name directly</strong> on the Portal scan list. Scroll all the way to the <strong>bottom</strong> and tap <strong>Set Up Manually</strong> so Proxy = Use is applied (tapping the Wi-Fi name skips the proxy).</li>
+          <li>Tap <strong>Jailbreak</strong> only <strong>ONCE</strong> and wait ~10-30 seconds. Tapping it repeatedly can freeze the Portal browser.</li>
+        </ul>
+      </div>
+      <div class="checkpoint-box">
+        <strong>What you should see on your Portal:</strong> Instead of Sony's normal sign-in screen, you'll see a <strong>Jailbreak</strong> button. Tap it <strong>ONCE</strong> and wait ~10-30 seconds for PortALL to connect automatically.
+      </div>
     </div>
 
     <div class="steps" id="milestoneRow"></div>
 
     <div class="card hidden" id="tempRootBox" style="border-color: var(--sage-border);">
       <strong>Active Temporary Root Session</strong>
-      <p class="subtitle" style="margin: 3px 0 10px;">Portal IP: <code id="trIp"></code> &bull; Zero permanent changes made. Install more APKs or switch between installed apps below. When finished, hold <strong>Power (~2–3s) &rarr; Turn Off</strong> on the Portal before clicking <strong>Stop Hotspot</strong>.</p>
+      <p class="subtitle" style="margin: 3px 0 10px;">Portal IP: <code id="trIp"></code> &bull; Zero permanent changes made. Install more APKs or switch between installed apps below.</p>
+      <div class="messup-box" style="margin: 0 0 11px;">
+        <strong class="messup-head">Watch out before clicking Stop Hotspot / Stop Proxy</strong>
+        Hold <strong>Power (~2–3s) &rarr; Turn Off</strong> on your Portal <strong>FIRST</strong> before stopping PortALL. Otherwise your Portal can auto-reconnect to saved home Wi-Fi and download Sony <code>8.0.0+</code>.
+      </div>
       <div class="row" style="margin-bottom: 10px;">
         <select id="localApkSelect" style="min-width: 240px;"></select>
         <button class="sage" onclick="tempRootAction('install_apk')">Install &amp; Launch APK</button>
@@ -6589,6 +6878,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <li>Unlocking WIPES ALL DATA and automatically reboots 3 TIMES (~3–5 min).</li>
         <li>Do NOT touch Power, force-shutdown, or factory-reset mid-process until all 3 reboots finish.</li>
       </ul>
+      <div class="messup-box" style="margin: 8px 0 10px;">
+        <strong class="messup-head">Watch out: Point of no return (this is where you can mess up)</strong>
+        Keep battery at or above <strong>60%</strong> (plug into a charger if close). Once you click <strong>Proceed</strong>, keep <strong>hands off the Power button</strong> and do not force-shutdown during the 3 automatic reboots.
+      </div>
+      <div class="checkpoint-box" style="margin-bottom: 10px;">
+        <strong>What you should see if you click Proceed:</strong> Your Portal will reboot 3 times on its own and show an <em>"unlocked / different operating system"</em> message before opening Android Recovery. Keep hands off until PortALL tells you to plug in USB-C.
+      </div>
       <label id="gateCheckLabel">
         <input type="checkbox" id="gateAck" onchange="syncGateBtn()" />
         <span>I verified the model and battery above, and understand this permanently unlocks and wipes the Portal.</span>
@@ -6622,6 +6918,32 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
 </div>
 
+<!-- PRACTICE WALKTHROUGH (DRY PREVIEW) MODAL -->
+<div class="modal-backdrop hidden" id="dryPreviewModal" role="dialog" aria-modal="true" aria-labelledby="dryPreviewTitle">
+  <div class="modal-card" style="border-color: #3b6cb7;">
+    <div class="row" style="justify-content: space-between; align-items: center; margin-bottom: 6px;">
+      <span class="dry-banner" style="margin: 0;">Practice Preview &bull; Nothing Is Running &bull; Zero Changes Made</span>
+      <button type="button" class="secondary small" onclick="closeDryPreview()">Close</button>
+    </div>
+    <div class="row" style="justify-content: space-between; align-items: center; margin: 10px 0 8px;">
+      <div class="mode-toggle" role="group" aria-label="Preview Flow">
+        <button type="button" class="mt-btn active" id="dryTabTemp" onclick="openDryPreview('temp_root', 0)">Try Apps Safely (5 steps)</button>
+        <button type="button" class="mt-btn" id="dryTabUnlock" onclick="openDryPreview('unlock', 0)">Install Android 15 (6 steps)</button>
+      </div>
+      <div class="dry-dots" id="dryDots"></div>
+    </div>
+    <h2 id="dryPreviewTitle" style="margin-top: 6px;">Step 1</h2>
+    <div class="dry-step-do" id="dryStepDo"></div>
+    <div class="checkpoint-box" id="dryStepSee"></div>
+    <div class="messup-box" id="dryStepMessup"></div>
+    <div class="row" style="justify-content: space-between; margin-top: 14px;">
+      <button type="button" class="secondary" id="dryBtnPrev" onclick="stepDryPreview(-1)">&larr; Back</button>
+      <span class="subtitle" id="dryStepCount" style="margin: 0;">Step 1 of 5</span>
+      <button type="button" class="sage" id="dryBtnNext" onclick="stepDryPreview(1)">Next Step &rarr;</button>
+    </div>
+  </div>
+</div>
+
 <script>
 const TOKEN = "__TOKEN__";
 let currentView = "home";
@@ -6637,17 +6959,326 @@ let optUpdateMethod = "fastboot";
 let optExtraAction = "create";
 let currentUiMode = "simple";
 let logExpandedSimple = false;
+let simpleToolsExpanded = false;
+let guidedShowAllModes = false;
+let guardActionKind = "";
+let quizState = { model: "", ver: "" };
+let dryMode = "temp_root";
+let dryIdx = 0;
 
-const SIMPLE_MODE_DESCS_EN = {
+const DRY_FLOWS = {
+  temp_root: [
+    {
+      title: "Step 1 of 5: Start PortALL's Offline Hotspot / Proxy",
+      doHtml: "<strong>What you do:</strong> Pick any free apps you want (like <strong>Portal Launcher</strong>) and click <strong>Start Temporary Root</strong>. On Windows, PortALL starts a 100% air-gapped Wi-Fi hotspot right from your PC (no router needed).",
+      seeHtml: "<strong>What you'll see:</strong> PortALL shows a blue Wi-Fi &amp; Proxy card with your exact SSID and Proxy Address (for example, <code>192.168.137.1</code>, port <code>8080</code>).",
+      messupHtml: "<strong class='messup-head'>Watch out (where people mess up)</strong>Accept the Windows Admin UAC prompt so PortALL can disable internet sharing and open port <code>8080</code>.",
+    },
+    {
+      title: "Step 2 of 5: Enter Proxy Settings on Your Portal",
+      doHtml: "<strong>What you do:</strong> On your Portal open <strong>Settings &rarr; Network &rarr; Set Up Internet Connection</strong>, scroll all the way to the <strong>bottom</strong>, tap <strong>Set Up Manually</strong>, enter the Wi-Fi name/password, set <strong>Proxy = Use</strong>, enter the PC IP and port <code>8080</code>, dismiss the keyboard, and tap <strong>Connect</strong>.",
+      seeHtml: "<strong>What you'll see:</strong> The Portal connects to your offline hotspot or LAN proxy and PortALL logs <code>Portal connected</code>.",
+      messupHtml: "<strong class='messup-head'>Watch out (#1 spot people mess up)</strong>Never tap your Wi-Fi name directly in the scan list! Tapping it skips the Proxy fields and lets Sony connect straight to the internet.",
+    },
+    {
+      title: "Step 3 of 5: Open the Browser & Tap Jailbreak",
+      doHtml: "<strong>What you do:</strong> Exit Settings on your Portal, tap the <strong>PS icon &rarr; Sign In Manually</strong> (or <strong>Legal Notices &rarr; Other Documents</strong>), and tap the <strong>Jailbreak</strong> button.",
+      seeHtml: "<strong>What you'll see:</strong> Instead of Sony's normal sign-in screen, you'll see a <strong>Jailbreak</strong> button. After ~10-30 seconds PortALL connects over wireless ADB and automatically restores your DualSense controls.",
+      messupHtml: "<strong class='messup-head'>Watch out (where people mess up)</strong>Tap <strong>Jailbreak</strong> only <strong>ONCE</strong> and wait. If the browser stalls after 60 seconds, hold Power (~3s) &rarr; Restart on the Portal and retry.",
+    },
+    {
+      title: "Step 4 of 5: Launch Your Apps on Stock Firmware",
+      doHtml: "<strong>What you do:</strong> PortALL installs and launches your chosen apps automatically (like <strong>Portal Launcher</strong> for a controller-friendly home screen, plus streaming apps or emulators). You can also install or switch apps from PortALL's Active Session controls.",
+      seeHtml: "<strong>What you'll see:</strong> Your app opens on the Portal with working DualSense buttons, triggers, and PlayStation Link audio.",
+      messupHtml: "<strong class='messup-head'>Watch out (good to know)</strong>Stock <code>6.0.0-7.3.0</code> has no Android home bar. Installing <strong>Portal Launcher</strong> makes switching apps effortless with the DualSense.",
+    },
+    {
+      title: "Step 5 of 5: Turn Off Cleanly When Done",
+      doHtml: "<strong>What you do:</strong> When finished playing, hold the Portal's <strong>Power</strong> button (~2-3 seconds) and tap <strong>Turn Off</strong>. Only after the Portal is powered off, click <strong>Stop Hotspot / Stop Proxy</strong> in PortALL.",
+      seeHtml: "<strong>What you'll see:</strong> Next time you power on the Portal, root is completely gone and Sony's stock software boots normally (your installed APKs stay saved on storage for next time).",
+      messupHtml: "<strong class='messup-head'>Watch out before clicking Stop</strong>Always turn off the Portal <strong>BEFORE</strong> stopping PortALL's hotspot/proxy, so the Portal cannot auto-join saved home Wi-Fi and download Sony <code>8.0.0+</code>.",
+    },
+  ],
+  unlock: [
+    {
+      title: "Step 1 of 6: Prepare Offline Files While Online",
+      doHtml: "<strong>What you do:</strong> Click <strong>1. First-Time Setup</strong> and <strong>2. Prepare Offline Cache</strong> on Home while your PC has internet. PortALL downloads Q-HEN, Sony's <code>8.0.0.pup</code>, and Google's Android 15 GSI directly from their official sources.",
+      seeHtml: "<strong>What you'll see:</strong> Both Setup buttons turn green with checkmarks (<code>✓ Ready</code>). After this, you don't need internet for the unlock itself.",
+      messupHtml: "<strong class='messup-head'>Watch out (where people mess up)</strong>Original <strong>16 GB</strong> Portals on <strong>7.3.0 or earlier</strong> only. Check <em>Settings &rarr; System &rarr; System Software &rarr; System Software Information</em> first.",
+    },
+    {
+      title: "Step 2 of 6: Connect Portal Offline & Trigger Jailbreak",
+      doHtml: "<strong>What you do:</strong> Connect your Portal via <strong>Set Up Manually</strong> (bottom of Wi-Fi list) to PortALL's offline hotspot/proxy, open <strong>PS icon &rarr; Sign In Manually</strong>, and tap <strong>Jailbreak</strong> ONCE.",
+      seeHtml: "<strong>What you'll see:</strong> PortALL logs <code>Portal connected</code> and <code>SHELL_OK</code>, then automatically starts the offline decrypt step.",
+      messupHtml: "<strong class='messup-head'>Watch out (#1 spot people mess up)</strong>Never tap your Wi-Fi name directly in the scan list. Always scroll to the bottom and use <strong>Set Up Manually</strong>.",
+    },
+    {
+      title: "Step 3 of 6: Automatic Offline Decrypt (~5-10 min)",
+      doHtml: "<strong>What you do:</strong> Sit back and keep your Portal awake while PortALL streams <code>8.0.0.pup</code> over your local connection and decrypts it offline into <code>PS_Portal_remote_player_8.0.0.zip</code>.",
+      seeHtml: "<strong>What you'll see:</strong> A live progress bar climbing to 100%. <strong>Still zero permanent changes have been made to your Portal!</strong>",
+      messupHtml: "<strong class='messup-head'>Watch out (good to know)</strong>If you want to back out after decrypt, you can still click <strong>Cancel Safely</strong> at Step 7 with zero permanent changes.",
+    },
+    {
+      title: "Step 4 of 6: Mandatory Step 7 Safety Gate (Pause)",
+      doHtml: "<strong>What you do:</strong> PortALL pauses automatically and shows a red Safety Gate card with your Portal's live detected <strong>Model</strong>, <strong>Battery %</strong>, and <strong>Q-HEN Dry-Run</strong> result. Check the box only if everything looks right, or click <strong>Cancel Safely</strong>.",
+      seeHtml: "<strong>What you'll see:</strong> 128 GB models, battery below 60%, or failed dry-runs are <strong>hard-blocked automatically</strong> so you cannot proceed unsafely.",
+      messupHtml: "<strong class='messup-head'>Watch out: Point of no return</strong>Keep battery at or above <strong>60%</strong> (plug into a charger if close) before clicking Proceed.",
+    },
+    {
+      title: "Step 5 of 6: Bootloader Unlock & 3 Automatic Reboots (~3-5 min)",
+      doHtml: "<strong>What you do:</strong> <strong>HANDS OFF THE PORTAL!</strong> PortALL runs <code>qhen_unlock --install</code> while building your Android 15 zip on the PC.",
+      seeHtml: "<strong>What you'll see:</strong> Your Portal wipes user data, reboots <strong>3 times automatically</strong>, shows an <em>\"unlocked / different operating system\"</em> notice, and boots into Android Recovery.",
+      messupHtml: "<strong class='messup-head'>Watch out (where people mess up)</strong>Do <strong>NOT</strong> press Power, force-shutdown, or factory-reset during the 3 automatic reboots.",
+    },
+    {
+      title: "Step 6 of 6: Sideload Android 15 Over USB-C (~3-5 min)",
+      doHtml: "<strong>What you do:</strong> Plug in a data USB-C cable when prompted, pick <strong>Apply update from ADB</strong> in Android Recovery, let PortALL sideload Android 15 automatically, then select <strong>Reboot system now</strong>.",
+      seeHtml: "<strong>What you'll see:</strong> Your Portal boots straight into full <strong>Android 15</strong>! Later, use PortALL's <strong>Android 15 Tools</strong> for Play Protect, Extra Storage, and installing apps.",
+      messupHtml: "<strong class='messup-head'>Watch out (where people mess up)</strong>If you ever need to enter Recovery manually, <strong>unplug USB-C first</strong>, hold <strong>Volume Up + Power</strong>, then plug USB-C back in. Inside Android 15, flip Quick Settings <strong>USB Hub &rarr; USB-C</strong> whenever using USB tools.",
+    },
+  ],
+};
+
+function openDisclaimerModal(userOpened=false) {
+  const s1 = document.getElementById("onboardStep1");
+  const s2 = document.getElementById("onboardStep2");
+  const btnClose = document.getElementById("btnCloseDisclaimer");
+  if (s1) s1.classList.remove("hidden");
+  if (s2) s2.classList.add("hidden");
+  if (btnClose) btnClose.classList.toggle("hidden", !userOpened);
+  showView("welcome");
+}
+
+function closeDisclaimerModal() {
+  showView("home");
+}
+
+function backToDisclaimerStep() {
+  const s1 = document.getElementById("onboardStep1");
+  const s2 = document.getElementById("onboardStep2");
+  if (s1) s1.classList.remove("hidden");
+  if (s2) s2.classList.add("hidden");
+}
+
+function advanceOnboardingToRoute() {
+  const s1 = document.getElementById("onboardStep1");
+  const s2 = document.getElementById("onboardStep2");
+  if (s1) s1.classList.add("hidden");
+  if (s2) s2.classList.remove("hidden");
+}
+
+function finishOnboarding(chosenMode) {
+  try { localStorage.setItem("portall_disclaimer_ok", "1"); } catch {}
+  api("/api/accept_disclaimer", "POST", {}).catch(() => {});
+  setUiMode(chosenMode === "advanced" ? "advanced" : "simple");
+  showView("home");
+}
+
+function toggleGuidedAllModes() {
+  guidedShowAllModes = !guidedShowAllModes;
+  syncGuidedHomeVisibility();
+}
+
+function syncGuidedHomeVisibility() {
+  const isSimple = (currentUiMode !== "advanced");
+  const sysEl = document.getElementById("sysChecksSection");
+  const modesEl = document.getElementById("modesCard");
+  const toolsEl = document.getElementById("toolsCard");
+  const btnAll = document.getElementById("btnGuidedToggleAll");
+
+  if (!isSimple) {
+    if (sysEl) sysEl.classList.remove("hidden");
+    if (modesEl) modesEl.classList.remove("hidden");
+    if (toolsEl) toolsEl.classList.remove("hidden");
+    syncAndroidToolsCollapse();
+    return;
+  }
+
+  if (btnAll) {
+    btnAll.textContent = guidedShowAllModes ? "Back to Guided view" : "Show all modes";
+  }
+
+  const eligibleVer = (quizState.model === "16gb") && ["lt600", "600_730", "android15"].includes(quizState.ver);
+  if (sysEl) sysEl.classList.toggle("hidden", !(guidedShowAllModes || eligibleVer));
+  if (modesEl) modesEl.classList.toggle("hidden", !guidedShowAllModes);
+  if (toolsEl) {
+    const showToolsCard = guidedShowAllModes || (quizState.model === "16gb" && quizState.ver === "android15");
+    toolsEl.classList.toggle("hidden", !showToolsCard);
+    if (quizState.model === "16gb" && quizState.ver === "android15") {
+      simpleToolsExpanded = true;
+    }
+  }
+  syncAndroidToolsCollapse();
+}
+
+function setQuizAnswer(field, val) {
+  quizState[field] = val;
+  if (field === "model") {
+    quizState.ver = "";
+  }
+  renderQuiz();
+}
+
+function renderQuiz() {
+  const syncBtns = (wrapId, curVal) => {
+    const w = document.getElementById(wrapId);
+    if (!w) return;
+    w.querySelectorAll(".quiz-opt").forEach(b => b.classList.toggle("selected", b.dataset.val === curVal));
+  };
+  syncBtns("quizModelOpts", quizState.model);
+  syncBtns("quizVerOpts", quizState.ver);
+
+  const stepVer = document.getElementById("quizStepVer");
+  const verd = document.getElementById("quizVerdict");
+  if (!stepVer || !verd) return;
+
+  stepVer.classList.toggle("hidden", quizState.model !== "16gb");
+
+  let cls = "";
+  let html = "";
+  if (quizState.model === "128gb") {
+    cls = "bad";
+    html = `<strong>Stop here: 128 GB models are NOT supported.</strong> Unlocking a 128 GB PlayStation Portal (<code>CFI-Y2100 / 2105 / CFIJ-18100</code>) will brick it. PortALL automatically blocks 128 GB units at Step 7.`;
+  } else if (quizState.model === "unsure") {
+    cls = "warn";
+    html = `<strong>Where to check your model:</strong> Flip your Portal over and look at the small printed text on the back (or on the retail box). Original 16 GB models are labeled <code>CFI-Y1000</code>, <code>CFI-Y1001</code>, or <code>CFI-Y1016</code>. Click <strong>Original 16 GB</strong> above once confirmed.`;
+  } else if (quizState.model === "16gb" && quizState.ver === "800plus") {
+    cls = "bad";
+    html = `<strong>Stop here: Firmware 8.0.0+ is not supported yet.</strong> Sony patched the exploit in 8.0.0. Keep your Portal offline and avoid updating further in case a new exploit is released later.`;
+  } else if (quizState.model === "16gb" && quizState.ver === "lt600") {
+    cls = "warn";
+    html = `<strong>Step 3 (Your Match): Update Old Portal to 6.0.0 first.</strong><br>Portals below <code>6.0.0</code> must safely update to <code>6.0.0</code> through PortALL's proxy first. <strong>Never connect a &lt;6.0.0 Portal directly to home Wi-Fi</strong> or Sony will force-update it to <code>8.0.0+</code>. Run <strong>1. First-Time Setup</strong> below, then click Set Up 6.0.0 Update.<div class="row" style="margin-top:9px;"><button type="button" class="sage small" onclick="openSetup('safe_update_600')">Set Up 6.0.0 Update &rarr;</button></div>`;
+  } else if (quizState.model === "16gb" && quizState.ver === "android15") {
+    cls = "ok";
+    html = `<strong>You're already on Android 15!</strong> Your <strong>Android 15 Tools</strong> are open below (Install Apps, Update Android 15, Revert to Stock, Play Protect Certification, and +2.5 GB Extra Storage).`;
+  } else if (quizState.model === "16gb" && quizState.ver === "600_730") {
+    cls = "ok";
+    html = `<strong>Step 3 (Recommended First): Try Apps Safely (Temporary Root)</strong> <span class="badge safe" style="margin-left:5px;">Zero Brick Risk</span><br>Great way to start! Runs in RAM only so you can test Portal Launcher, streaming apps, and emulators right now, and rebooting returns your Portal to normal. Run <strong>1. First-Time Setup</strong> below when ready.
+      <div class="row" style="margin-top:9px;">
+        <button type="button" class="sage small" onclick="openSetup('temp_root')">Set Up Safe Try &rarr;</button>
+        <button type="button" class="secondary small" onclick="openDryPreview('temp_root')">Practice Walkthrough (Dry Preview)</button>
+      </div>
+      <div class="guided-skip-bar">
+        <span style="font-size: 0.79rem; color: #cbd5e1;">Already sure you want full <strong>Android 15</strong> permanently? (Run both Setup buttons below first.)</span>
+        <div class="row" style="gap: 6px;">
+          <button type="button" class="secondary small" onclick="openDryPreview('unlock')">Dry Preview: Android 15</button>
+          <button type="button" class="small" onclick="openSetup('unlock')">Skip Temporary &amp; Install Android 15 &rarr;</button>
+        </div>
+      </div>`;
+  }
+
+  if (html) {
+    verd.className = "quiz-verdict " + cls;
+    verd.innerHTML = html;
+    verd.classList.remove("hidden");
+  } else {
+    verd.classList.add("hidden");
+  }
+  syncGuidedHomeVisibility();
+}
+
+function openDryPreview(mode, stepIdx=0) {
+  dryMode = (mode === "unlock") ? "unlock" : "temp_root";
+  dryIdx = Math.max(0, Math.min(stepIdx, DRY_FLOWS[dryMode].length - 1));
+  renderDryPreview();
+  const m = document.getElementById("dryPreviewModal");
+  if (m) m.classList.remove("hidden");
+}
+
+function closeDryPreview() {
+  const m = document.getElementById("dryPreviewModal");
+  if (m) m.classList.add("hidden");
+}
+
+function stepDryPreview(delta) {
+  const steps = DRY_FLOWS[dryMode] || [];
+  if (dryIdx + delta >= steps.length) {
+    closeDryPreview();
+    return;
+  }
+  dryIdx = Math.max(0, Math.min(dryIdx + delta, steps.length - 1));
+  renderDryPreview();
+}
+
+function renderDryPreview() {
+  const steps = DRY_FLOWS[dryMode] || [];
+  const st = steps[dryIdx];
+  if (!st) return;
+  const tabT = document.getElementById("dryTabTemp");
+  const tabU = document.getElementById("dryTabUnlock");
+  if (tabT) tabT.classList.toggle("active", dryMode === "temp_root");
+  if (tabU) tabU.classList.toggle("active", dryMode === "unlock");
+  document.getElementById("dryPreviewTitle").textContent = st.title;
+  document.getElementById("dryStepDo").innerHTML = st.doHtml;
+  document.getElementById("dryStepSee").innerHTML = st.seeHtml;
+  document.getElementById("dryStepMessup").innerHTML = st.messupHtml;
+  document.getElementById("dryStepCount").textContent = `Step ${dryIdx + 1} of ${steps.length}`;
+  document.getElementById("dryBtnPrev").disabled = (dryIdx === 0);
+  document.getElementById("dryBtnNext").textContent = (dryIdx === steps.length - 1) ? "Done (Close Preview)" : "Next Step →";
+  const dots = document.getElementById("dryDots");
+  if (dots) {
+    dots.innerHTML = steps.map((_, i) => `<span class="dry-dot ${i === dryIdx ? "active" : (i < dryIdx ? "done" : "")}"></span>`).join("");
+  }
+}
+
+const SIMPLE_MODE_TEXT_EN = {
+  sec_modes_sub: "Start here if your Portal is still on Sony's software (version 7.3.0 or earlier)",
+  m_safe_title: "Update Old Portal to 6.0.0",
   m_safe_desc: "Only for older Portals below 6.0.0. Safely updates to 6.0.0 while blocking 8.0.0+. Skip this if you are already on 6.0.0–7.3.0.",
+  m_safe_btn: "Set Up 6.0.0 Update →",
+  m_temp_title: "Try Apps Safely (Temporary)",
   m_temp_desc: "Safely try extra streaming apps (PXPlay, Chiaki, Moonlight) and emulators on 6.0.0–7.3.0. Zero brick risk; rebooting returns your Portal to normal.",
-  m_unlock_desc: "Replace Sony's system with full Android 15 on 6.0.0–7.3.0. Includes automatic hardware, battery, and safety checks before anything permanent happens.",
+  m_temp_btn: "Set Up Safe Try →",
+  m_unlock_title: "Install Android 15 (Permanent)",
+  m_unlock_desc: "Replace Sony's system with full Android 15 on 6.0.0–7.3.0. Automatically checks your Portal model and battery before anything permanent happens.",
+  m_unlock_btn: "Set Up Android 15 →",
   t_apps_desc: "Install free streaming apps, launchers, and emulators onto your unlocked Android 15 Portal over USB-C.",
   t_upd_desc: "Update Android 15 on your unlocked Portal without erasing your apps or games.",
   t_stock_desc: "Switch an unlocked Portal back to Sony's official 8.0.0 software while keeping recovery intact.",
   t_pp_desc: "Fix the 'device is not certified' Google Play Store message on unlocked Android 15 Portals.",
   t_extra_desc: "Unlock ~2.5 GB of bonus internal storage (/sdcard/Extra) for extra apps and games on Android 15.",
 };
+
+const SIMPLE_MODE_HTML_EN = {
+  needs_list: "<li>Original 16 GB Portal (<code>CFI-Y1000 / 1001 / 1016</code>) on version <strong>7.3.0 or earlier</strong> (8.0.0+ is not supported yet)</li><li>At least <strong>60% battery</strong> before installing Android 15 permanently</li><li><strong>~10 GB free space</strong> on this computer and Wi-Fi</li><li>A data-capable <strong>USB-C cable</strong> (not charge-only) for installing Android 15 or USB apps</li>",
+};
+
+function syncLayeredDrawers() {
+  const isSimple = (currentUiMode !== "advanced");
+  const reqs = document.getElementById("reqsDrawer");
+  if (reqs) reqs.open = !isSimple;
+  const guide = document.getElementById("feynmanGuideBox");
+  if (guide && !isSimple) guide.open = false;
+  const stepDet = document.getElementById("setupStepDetails");
+  if (stepDet) stepDet.open = !isSimple;
+  const notesDet = document.getElementById("setupNotesDetails");
+  if (notesDet) {
+    // Always keep Critical Brick Warnings expanded on Permanent Unlock
+    notesDet.open = (!isSimple || setupMode === "unlock");
+  }
+}
+
+function syncAndroidToolsCollapse() {
+  const grid = document.getElementById("androidToolsGrid");
+  const btn = document.getElementById("btnToggleTools");
+  const isSimple = (currentUiMode !== "advanced");
+  if (!grid || !btn) return;
+  if (!isSimple) {
+    grid.classList.remove("hidden");
+  } else {
+    grid.classList.toggle("hidden", !simpleToolsExpanded);
+    btn.innerHTML = simpleToolsExpanded
+      ? "Hide Android 15 Tools &blacktriangle;"
+      : "Already on Android 15? Show 5 Tools &blacktriangledown;";
+  }
+}
+
+function toggleAndroidTools() {
+  simpleToolsExpanded = !simpleToolsExpanded;
+  syncAndroidToolsCollapse();
+  syncLayeredDrawers();
+  syncGuidedHomeVisibility();
+}
 
 function applyUiMode(persist=false) {
   const isSimple = (currentUiMode !== "advanced");
@@ -6658,13 +7289,22 @@ function applyUiMode(persist=false) {
   if (bS) bS.classList.toggle("active", isSimple);
   if (bA) bA.classList.toggle("active", !isSimple);
 
-  // Use plain-English descriptions on Home in Simple mode (English); restore full i18n in Advanced or other languages
-  for (const [key, simpleTxt] of Object.entries(SIMPLE_MODE_DESCS_EN)) {
+  // Use plain-English titles/descriptions on Home in Simple mode (English); restore full i18n in Advanced or other languages
+  for (const [key, simpleTxt] of Object.entries(SIMPLE_MODE_TEXT_EN)) {
     const el = document.querySelector(`[data-i18n="${key}"]`);
     if (el) {
       el.textContent = (isSimple && currentLang === "en") ? simpleTxt : t(key);
     }
   }
+  for (const [key, simpleHtml] of Object.entries(SIMPLE_MODE_HTML_EN)) {
+    const el = document.querySelector(`[data-i18n-html="${key}"]`);
+    if (el) {
+      el.innerHTML = (isSimple && currentLang === "en") ? simpleHtml : t(key);
+    }
+  }
+  syncAndroidToolsCollapse();
+  syncLayeredDrawers();
+  syncGuidedHomeVisibility();
 
   // Collapse raw terminal console by default in Simple mode (expandable anytime + auto-expands on error)
   const logBox = document.getElementById("logBox");
@@ -6751,6 +7391,8 @@ function fmtElapsed(sec) {
 
 function showView(view) {
   currentView = view;
+  const vw = document.getElementById("viewWelcome");
+  if (vw) vw.classList.toggle("hidden", view !== "welcome");
   document.getElementById("viewHome").classList.toggle("hidden", view !== "home");
   document.getElementById("viewSetup").classList.toggle("hidden", view !== "setup");
   document.getElementById("viewSession").classList.toggle("hidden", view !== "session");
@@ -7134,6 +7776,7 @@ function openSetup(mode) {
   const optProxy = document.getElementById("optProxyWrap");
   const optUpd = document.getElementById("optUpdateMethodWrap");
   const optExtra = document.getElementById("optExtraActionWrap");
+  const optWv = document.getElementById("optWidevineWrap");
   const qrlCard = document.getElementById("setupQRemoteLanCard");
   const permCard = document.getElementById("setupPermCard");
   const stepList = document.getElementById("setupStepList");
@@ -7146,6 +7789,7 @@ function openSetup(mode) {
   optProxy.classList.add("hidden");
   optUpd.classList.add("hidden");
   optExtra.classList.add("hidden");
+  if (optWv) optWv.classList.add("hidden");
   qrlCard.classList.add("hidden");
   permCard.classList.add("hidden");
   unt.classList.toggle("hidden", !!meta.tested);
@@ -7307,8 +7951,9 @@ function openSetup(mode) {
       ? "Installs full Android 15 on your 16 GB Portal (6.0.0–7.3.0) with automatic hardware & battery checks before unlocking."
       : "Decrypts 8.0.0 offline, verifies hardware & battery at a mandatory Safety Gate, then unlocks and sideloads Android 15.";
     const showConnWrap = !(isSimple && forceProxyPlatform);
-    if (showConnWrap || showWinNet) optCard.classList.remove("hidden");
+    if (showConnWrap || showWinNet || !isSimple) optCard.classList.remove("hidden");
     if (showConnWrap) optProxy.classList.remove("hidden");
+    if (optWv) optWv.classList.remove("hidden");
     permCard.classList.remove("hidden");
     document.getElementById("permCardHeading").textContent = "Readiness";
     disc.innerHTML = `<strong>Critical Brick Warnings:</strong><ul>
@@ -7325,6 +7970,7 @@ function openSetup(mode) {
     desc.textContent = "Update an existing Q-HEN Android 15 GSI install without wiping your apps or data.";
     optCard.classList.remove("hidden");
     optUpd.classList.remove("hidden");
+    if (optWv) optWv.classList.remove("hidden");
     permCard.classList.remove("hidden");
     document.getElementById("permCardHeading").textContent = "Readiness";
     btn.className = "";
@@ -7377,6 +8023,11 @@ function openSetup(mode) {
 
   renderCatalog();
   renderSetupPermPills();
+  renderSetupMessupBox();
+  syncLayeredDrawers();
+  syncSetupGuard();
+  const btnDry = document.getElementById("btnDryPreviewSetup");
+  if (btnDry) btnDry.classList.toggle("hidden", !(mode === "temp_root" || mode === "unlock"));
   showView("setup");
   if ((mode === "temp_root" || mode === "usb_apps") && preflight && preflight.sizes_stale) {
     api("/api/refresh_sizes", "POST", { silent: true }).catch(() => {});
@@ -7475,6 +8126,13 @@ async function refreshPreflight(userClicked=false) {
       } catch {}
       currentUiMode = savedMode;
       applyUiMode(false);
+      let discOk = !!(preflight.ui_meta && preflight.ui_meta.disclaimer_accepted_at);
+      try {
+        if (localStorage.getItem("portall_disclaimer_ok") === "1") discOk = true;
+      } catch {}
+      if (!discOk) {
+        openDisclaimerModal(false);
+      }
     }
     if (userClicked) {
       const now = new Date();
@@ -7557,8 +8215,18 @@ async function refreshPreflight(userClicked=false) {
       : `<option value="">No .apk files in apks/</option>`;
     if ([...localSel.options].some(o => o.value === prevLocal)) localSel.value = prevLocal;
 
+    const wvSel = document.getElementById("widevineSelect");
+    if (wvSel) {
+      const wvFiles = p.widevine_files || [];
+      const prevWv = wvSel.value;
+      wvSel.innerHTML = `<option value="">None (ClearKey only, default)</option>` +
+        wvFiles.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+      if ([...wvSel.options].some(o => o.value === prevWv)) wvSel.value = prevWv;
+    }
+
     renderCatalog();
     renderSetupPermPills();
+    syncSetupGuard();
   } catch (e) {
     document.getElementById("preflightPills").textContent = "Preflight error: " + e.message;
   }
@@ -7659,6 +8327,154 @@ async function uploadLocalApk(input) {
   }
 }
 
+function renderSetupMessupBox() {
+  const box = document.getElementById("setupMessupBox");
+  if (!box || !setupMode) return;
+  const tips = {
+    safe_update_600: `<strong class="messup-head">Watch out: This is where you can mess up</strong>
+      Never tap <strong>Download</strong> on the Portal until PortALL logs <code>Fetching info.json:</code>. And never connect a <code>&lt;6.0.0</code> Portal directly to home Wi-Fi without the proxy, or Sony will update it past <code>7.3.0</code>.`,
+    temp_root: `<strong class="messup-head">Watch out: Two spots people mess up</strong>
+      <ul>
+        <li>When entering Wi-Fi on the Portal, scroll to the <strong>bottom</strong> and tap <strong>Set Up Manually</strong> (never tap your Wi-Fi name directly).</li>
+        <li>When you finish, hold <strong>Power (~3s) &rarr; Turn Off</strong> on the Portal <strong>before</strong> clicking Stop Hotspot / Stop Proxy.</li>
+      </ul>`,
+    unlock: `<strong class="messup-head">Watch out: This is where you can mess up</strong>
+      <ul>
+        <li>Original <strong>16 GB</strong> Portal on <strong>7.3.0 or earlier</strong> only (128 GB models are blocked automatically at Step 7).</li>
+        <li>Keep battery <strong>&ge;60%</strong> and keep <strong>hands off Power</strong> during the 3 automatic unlock reboots.</li>
+        <li>To enter Android Recovery for USB sideload, <strong>unplug USB-C first</strong>, hold <strong>Volume Up + Power</strong>, then plug USB-C back in.</li>
+      </ul>`,
+    usb_apps: `<strong class="messup-head">Watch out: #1 reason PC doesn't see an Android 15 Portal</strong>
+      Swipe down Quick Settings on the Portal and switch <strong>USB Hub &rarr; USB-C</strong> (and use a data USB-C cable, not charge-only). Switch it back to <strong>DualSense</strong> afterwards so your controller buttons work again.`,
+    update: `<strong class="messup-head">Watch out: This is where you can mess up</strong>
+      <ul>
+        <li>For <strong>Fastbootd Quick Update</strong>: flip Quick Settings <strong>USB Hub &rarr; USB-C</strong> first (and back to <strong>DualSense</strong> afterwards).</li>
+        <li>For <strong>Full Recovery OTA</strong>: <strong>unplug USB-C first</strong> before holding <strong>Volume Up + Power</strong>, then plug back in. Never use <code>--no-wipe</code> when switching from stock to Android 15.</li>
+      </ul>`,
+    stock: `<strong class="messup-head">Watch out: This is where you can mess up</strong>
+      To enter Recovery, <strong>unplug USB-C first</strong>, hold <strong>Volume Up + Power</strong>, then plug USB-C back in. This intentionally wipes Android user data, and you should never install official Sony <code>8.0.0+</code> OTAs over it afterwards.`,
+    play_protect: `<strong class="messup-head">Watch out: Two things to do on the Portal first</strong>
+      Open the <strong>Google Play Store once</strong> while on Wi-Fi (so your GSF ID file exists), then flip Quick Settings <strong>USB Hub &rarr; USB-C</strong> before plugging in. Flip back to <strong>DualSense</strong> afterwards.`,
+    extra_storage: `<strong class="messup-head">Watch out: #1 reason USB tools fail on Android 15</strong>
+      Flip Quick Settings <strong>USB Hub &rarr; USB-C</strong> and use a data USB-C cable (not charge-only). If removing <code>/sdcard/Extra</code>, copy out any ROMs or files first because deletion erases that partition.`,
+  };
+  const html = tips[setupMode] || "";
+  if (html) {
+    box.innerHTML = html;
+    box.classList.remove("hidden");
+  } else {
+    box.classList.add("hidden");
+  }
+}
+
+function syncSetupGuard() {
+  const box = document.getElementById("setupGuardBox");
+  const txt = document.getElementById("setupGuardText");
+  const actBtn = document.getElementById("btnSetupGuardAction");
+  const launchBtn = document.getElementById("btnLaunchMode");
+  if (!box || !txt || !actBtn || !launchBtn || !setupMode || !preflight) return;
+
+  const p = preflight;
+  const pmode = p.platform_mode || "linux";
+  const isNativeWinMac = (pmode === "windows" || pmode === "macos");
+  const nativeSupported = p.native_supported_modes || ["temp_root", "usb_apps", "play_protect", "extra_storage"];
+  const isNativeBlocked = isNativeWinMac && !nativeSupported.includes(setupMode);
+  if (isNativeBlocked) {
+    box.classList.add("hidden");
+    launchBtn.disabled = true;
+    guardActionKind = "";
+    return;
+  }
+
+  const setupReady = isNativeWinMac
+    ? !!(p.adb_installed && p.fastboot_installed && p.mitmproxy_ok && p.exploit_repo)
+    : (pmode === "wsl2"
+      ? !!(p.offline_airgapped && p.exploit_repo && p.adb_installed && p.win_adb_installed && p.win_fastboot_installed && p.mitmproxy_ok && p.e2fsprogs_ok)
+      : !!(p.offline_airgapped && p.exploit_repo && p.adb_installed && p.fastboot_installed && p.mitmproxy_ok && p.e2fsprogs_ok));
+  const cacheReady = !!((p.pup_cached || p.decrypted_zip) && p.gsi_cached && p.exploit_repo);
+  const usbAdbOk = (pmode === "wsl2") ? !!p.win_adb_installed : !!p.adb_installed;
+  const usbFbOk = (pmode === "wsl2") ? !!p.win_fastboot_installed : !!p.fastboot_installed;
+
+  let msg = "";
+  let btnLabel = "";
+  guardActionKind = "";
+
+  if (["temp_root", "safe_update_600", "unlock"].includes(setupMode) && !setupReady) {
+    msg = "One quick step first: click Run Step 1 Setup so PortALL can download its tools before starting.";
+    btnLabel = "Run Step 1 Setup Now";
+    guardActionKind = "setup";
+  } else if (setupMode === "unlock" && !cacheReady) {
+    msg = "Almost ready: click Download Offline Cache once while online so PortALL has the Sony 8.0.0 and Android 15 files ready.";
+    btnLabel = "Download Offline Cache Now";
+    guardActionKind = "cache";
+  } else if ((setupMode === "update" || setupMode === "stock") && !p.ota_build) {
+    msg = "Run Step 1 Setup first so PortALL has the Q-HEN OTA builder ready.";
+    btnLabel = "Run Step 1 Setup Now";
+    guardActionKind = "setup";
+  } else if (setupMode === "update" && !p.gsi_cached) {
+    msg = "Download the Offline Cache first so PortALL has the latest Android 15 GSI file.";
+    btnLabel = "Download Offline Cache Now";
+    guardActionKind = "cache";
+  } else if ((setupMode === "update" || setupMode === "stock") && !p.decrypted_zip) {
+    msg = "Missing decrypted PS_Portal_remote_player_8.0.0.zip (created automatically during Permanent Unlock).";
+    guardActionKind = "info_only";
+  } else if (["usb_apps", "play_protect"].includes(setupMode) && !usbAdbOk) {
+    msg = "Run Step 1 Setup first to install Android USB tools (ADB).";
+    btnLabel = "Run Step 1 Setup Now";
+    guardActionKind = "setup";
+  } else if (setupMode === "extra_storage" && (!usbAdbOk || !usbFbOk)) {
+    msg = "Run Step 1 Setup first to install Android USB tools (ADB & Fastboot).";
+    btnLabel = "Run Step 1 Setup Now";
+    guardActionKind = "setup";
+  }
+
+  if (msg) {
+    txt.textContent = msg;
+    actBtn.classList.toggle("hidden", !btnLabel);
+    if (btnLabel) actBtn.textContent = btnLabel;
+    box.classList.remove("hidden");
+    launchBtn.disabled = true;
+  } else {
+    box.classList.add("hidden");
+    launchBtn.disabled = false;
+  }
+}
+
+async function runGuardAction() {
+  if (guardActionKind === "setup") {
+    await firstTimeSetup();
+  } else if (guardActionKind === "cache") {
+    await prepareCache();
+  }
+}
+
+async function uploadWidevineBin(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const btn = document.getElementById("btnAddWidevine");
+  const origTxt = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Adding...";
+  try {
+    const resp = await fetch("/api/upload_widevine?name=" + encodeURIComponent(file.name), {
+      method: "POST",
+      headers: { "X-Qhen-Token": TOKEN },
+      body: file,
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || ("HTTP " + resp.status));
+    await refreshPreflight();
+    const sel = document.getElementById("widevineSelect");
+    if (sel && data.filename) sel.value = data.filename;
+  } catch (e) {
+    alert("Could not add Widevine binary: " + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origTxt;
+    input.value = "";
+  }
+}
+
 async function launchConfiguredMode() {
   if (!setupMode) return;
   const payload = { mode: setupMode, options: {} };
@@ -7678,6 +8494,10 @@ async function launchConfiguredMode() {
   }
   if (setupMode === "update") {
     payload.options.update_method = optUpdateMethod;
+  }
+  if (setupMode === "unlock" || setupMode === "update") {
+    const wvVal = (document.getElementById("widevineSelect")?.value || "").trim();
+    if (wvVal) payload.options.widevine_path = wvVal;
   }
   if (setupMode === "extra_storage") {
     payload.options.extra_action = optExtraAction;
@@ -7786,11 +8606,11 @@ function syncPrepButtons() {
   if (btnUpd) {
     const showUpd = !isNativeWinMac && !!p.qhen_dir;
     if (ui.upstream_updated_at) {
-      btnUpd.className = "small sage" + (showUpd ? "" : " hidden");
+      btnUpd.className = "small sage adv-only" + (showUpd ? "" : " hidden");
       btnUpd.textContent = `✓ ${t("btn_updated_short")} (${shortTs(ui.upstream_updated_at)})`;
       btnUpd.title = `Last updated: ${ui.upstream_updated_at}`;
     } else {
-      btnUpd.className = "secondary small" + (showUpd ? "" : " hidden");
+      btnUpd.className = "secondary small adv-only" + (showUpd ? "" : " hidden");
       btnUpd.textContent = t("btn_update_upstream");
       btnUpd.title = "";
     }
@@ -7822,7 +8642,7 @@ function syncPrepButtons() {
 
 const I18N = {
   en: {
-    ui_simple: "Simple",
+    ui_simple: "Guided",
     ui_advanced: "Advanced",
     show_log: "Show Technical Log",
     hide_log: "Hide Technical Log",
@@ -8279,7 +9099,10 @@ async function pollState() {
 
     syncPrepBar("prepBarHome", s.prep_msg, s.prep_tone, s.prep_busy);
     syncPrepBar("prepBarSetup", s.prep_msg, s.prep_tone, s.prep_busy);
+    syncPrepBar("prepBarGuard", s.prep_msg, s.prep_tone, s.prep_busy);
     syncPrepBar("prepBarQrl", s.prep_msg, s.prep_tone, s.prep_busy);
+    const btnGuardAct = document.getElementById("btnSetupGuardAction");
+    if (btnGuardAct) btnGuardAct.disabled = !!s.prep_busy;
     document.getElementById("btnFirstSetup").disabled = !!s.prep_busy;
     document.getElementById("btnPrepareCache").disabled = !!s.prep_busy;
     const btnUpd = document.getElementById("btnUpdateUpstream");
@@ -8350,6 +9173,27 @@ async function pollState() {
     b.className = "banner " + (s.banner.tone || "info");
     document.getElementById("bannerTitle").textContent = s.banner.title;
     document.getElementById("bannerMsg").textContent = s.banner.message;
+    const errHelp = document.getElementById("bannerErrorHelp");
+    const errTip = document.getElementById("bannerErrorTip");
+    if (errHelp && errTip) {
+      if (s.status === "error") {
+        const rawErr = `${s.banner.title || ""} ${s.banner.message || ""}`.toLowerCase();
+        let tip = "Tip: Nothing permanent is broken if you didn't confirm Step 7. Click Save to Downloads to keep this log for troubleshooting.";
+        if (rawErr.includes("forwarding") || rawErr.includes("air-gap")) {
+          tip = "Safety stop worked: Windows tried to re-enable internet sharing on the hotspot, so PortALL stopped it immediately to protect your Portal. Try again or use LAN HTTP Proxy.";
+        } else if (rawErr.includes("8080") || rawErr.includes("firewall") || rawErr.includes("mitm") || rawErr.includes("proxy")) {
+          tip = "Check that Windows Firewall allows TCP port 8080 (click 'Allow Proxy & Firewall' on the Configure page) and that the Portal's Proxy IP matches the card.";
+        } else if (rawErr.includes("usb") || rawErr.includes("adb") || rawErr.includes("unauthorized") || rawErr.includes("fastboot")) {
+          tip = "Check your USB-C cable (must support data, not charge-only). On Android 15, swipe down Quick Settings and switch USB Hub to USB-C, then tap Allow on the Portal.";
+        } else if (rawErr.includes("shell_ok") || rawErr.includes("stage") || rawErr.includes("browser")) {
+          tip = "If the Portal browser stalled, hold Power (~3s) on your Portal, tap Restart, and open PS icon -> Sign In Manually again.";
+        }
+        errTip.textContent = tip;
+        errHelp.classList.remove("hidden");
+      } else {
+        errHelp.classList.add("hidden");
+      }
+    }
     if (s.status === "error" && currentUiMode !== "advanced" && !logExpandedSimple) {
       logExpandedSimple = true;
       applyUiMode(false);
@@ -8594,6 +9438,47 @@ class WizardHandler(BaseHTTPRequestHandler):
                 })
                 return
 
+            if parsed.path == "/api/upload_widevine":
+                qs = urllib.parse.parse_qs(parsed.query)
+                raw_name = (qs.get("name", [""])[0] or "").strip()
+                safe_name = pathlib.Path(raw_name).name
+                if (
+                    not safe_name
+                    or safe_name in (".", "..")
+                    or not re.fullmatch(r"[A-Za-z0-9._+-]+", safe_name)
+                ):
+                    raise RuntimeError("Invalid Widevine binary filename.")
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                if length < 1024 or length > 64 * 1024 * 1024:
+                    raise RuntimeError("Widevine binary size must be between 1 KB and 64 MB.")
+                WIDEVINE_DIR.mkdir(parents=True, exist_ok=True)
+                dest = WIDEVINE_DIR / safe_name
+                tmp = dest.with_name(safe_name + ".part")
+                remaining = length
+                first_chunk = b""
+                try:
+                    with tmp.open("wb") as out:
+                        while remaining > 0:
+                            chunk = self.rfile.read(min(1024 * 128, remaining))
+                            if not chunk:
+                                break
+                            if not first_chunk:
+                                first_chunk = chunk[:4]
+                            out.write(chunk)
+                            remaining -= len(chunk)
+                    if remaining != 0 or first_chunk != b"\x7fELF":
+                        raise RuntimeError("Selected file is not an ELF binary (expected an arm64 Widevine AIDL DRM service binary).")
+                    tmp.replace(dest)
+                except Exception:
+                    tmp.unlink(missing_ok=True)
+                    raise
+                self._send_json(200, {
+                    "ok": True,
+                    "filename": safe_name,
+                    "size_mb": round(dest.stat().st_size / (1024 * 1024), 2),
+                })
+                return
+
             body = self._read_json()
             if parsed.path == "/api/first_setup":
                 ENGINE.start_first_time_setup_async()
@@ -8604,6 +9489,10 @@ class WizardHandler(BaseHTTPRequestHandler):
                     raise RuntimeError("ui_mode must be 'simple' or 'advanced'.")
                 save_ui_meta_key("ui_mode", mode_val)
                 self._send_json(200, {"ok": True, "ui_mode": mode_val})
+            elif parsed.path == "/api/accept_disclaimer":
+                ts_now = time.strftime("%Y-%m-%d %H:%M")
+                save_ui_meta_key("disclaimer_accepted_at", ts_now)
+                self._send_json(200, {"ok": True, "disclaimer_accepted_at": ts_now})
             elif parsed.path == "/api/win_configure_network":
                 win_net = trigger_windows_network_fix()
                 self._send_json(200, {"ok": True, "win_net": win_net})

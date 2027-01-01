@@ -7,13 +7,17 @@
 ![Python 3](https://img.shields.io/badge/Python-3%20(Zero%20Deps)-007ec6?style=flat)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20Linux%20%7C%20macOS-007ec6?style=flat)
 
-A free, open-source local app that guides you step-by-step through unlocking extra streaming apps, emulators, or full **Android 15** on an original **PlayStation Portal** (firmware `7.3.0` or earlier).
+### What is PortALL? (Plain English)
+A normal PlayStation Portal only streams from your PS5. **PortALL** is a free local app for your PC that guides you step by step through either:
+- **Trying extra apps safely (Temporary Root, zero brick risk):** Run launchers, streaming apps (PXPlay, Chiaki, Moonlight, Steam, Better xCloud, PeaSyo), and emulators right on Sony's stock software. Rebooting your Portal puts everything back to normal. Works **natively on Windows 10/11 (built-in air-gapped Windows Hotspot, no router or WSL needed), macOS, and Linux**.
+- **Installing full Android 15 (Permanent Unlock):** Replace Sony's locked system with Android 15 so you can install apps and emulators permanently, with automatic model, battery (`>=60%`), and dry-run safety checks before anything permanent happens. Works on **Windows 10/11 (automatic WSL2 setup + air-gapped Windows Hotspot)** and **Linux / Linux Mint Live USB**.
+- **Managing your Portal afterwards:** Batch-install free open-source apps or local `.apk` files, update Android 15 without wiping data (including optional user-supplied `--widevine` L3 binary support in Advanced Mode), certify Google Play Protect, unlock `+~2.5 GB` of extra storage (`/sdcard/Extra`), or revert back to signed Sony `8.0.0` stock firmware.
+- **Simple Mode (default) & Advanced Mode:** Starts with plain-English steps, a 3-step beginner guide, built-in setup guardrails, and hidden terminal clutter. Switch to **Advanced** in the top bar anytime for full system checks, `qRemoteLan`, optional `--widevine`, and live logs. Supports 6 languages (`EN / JA / ES / FR / VI / ZH`).
 
-### What can PortALL do for your PlayStation Portal?
-- **Try extra apps safely (Temporary Root, zero brick risk):** Install launchers, streaming apps (PXPlay, Chiaki, Moonlight, Better xCloud, PeaSyo), and emulators right on stock `6.0.0-7.3.0` firmware. Rebooting returns your Portal to normal. Works **natively on Windows 10/11 (built-in air-gapped Windows Hotspot, no router or WSL needed!), macOS, and Linux**.
-- **Install full Android 15 (Permanent Unlock):** Unlock the bootloader and sideload Android 15 with built-in hardware, battery (`>=60%`), and dry-run safety checks before anything permanent happens. Works on **Windows 10/11 (automatic WSL2 setup + air-gapped Windows Hotspot)** and **Linux / Linux Mint Live USB**.
-- **Manage your Portal afterwards:** Batch-install free open-source apps or local `.apk` files, update Android 15 without wiping data, certify Google Play Protect, unlock `+~2.5 GB` of extra storage (`/sdcard/Extra`), or revert back to signed Sony `8.0.0` stock firmware.
-- **Simple Mode (default) & Advanced Mode:** Starts with plain-English steps and hides terminal clutter for everyday users. Switch to **Advanced** in the top bar anytime for detailed system checks, `qRemoteLan`, connection overrides, and full live logs. Supports 6 languages (`EN / JA / ES / FR / VI / ZH`).
+### Will my PlayStation Portal work?
+1. **Model:** Original **16 GB** PlayStation Portal (`CFI-Y1000`, `CFI-Y1001`, or `CFI-Y1016`). Newer 128 GB models are **not** supported and are blocked automatically.
+2. **Firmware version:** Must be **`7.3.0` or earlier**. Check on your Portal under **Settings > System > System Software > System Software Information**. Portals already updated to **`8.0.0` or newer** do **not** work yet.
+3. **Computer:** Windows 10/11, Linux (or a Linux Mint Live USB), or macOS (for Temporary Root & USB tools).
 
 > [!CAUTION]
 > - **Disclaimer:** Unofficial community tool, not affiliated with Sony or PlayStation. Use at your own risk. Permanent Unlock or flashing firmware can cause data loss, void your warranty, or permanently brick the device.
@@ -90,7 +94,7 @@ python3 portall.py --port 8765 --no-browser   # Custom port / don't auto-open br
 | **Permanent Unlock** | Stock `6.0.0-7.3.0` • Bootloader | **Untested*** | Offline `8.0.0.pup` decrypt via `adb reverse`, model and battery (`>=60%`) checks plus `qhen_unlock --dry-run` at the mandatory Step 7 Safety Gate, bootloader unlock, Android 15 GSI build, and automatic USB Recovery sideload. |
 | **Safe Update to 6.0.0** | Stock `<6.0.0` • Online Proxy | **Untested** | Optional first step only for factory Portals below `6.0.0` (skip if already `6.0.0-7.3.0`). Caps Sony updates at `6.0.0` while blocking `8.0.0+`. |
 | **Install Apps** | Android 15 • USB | **Untested** | Batch-install free open-source Remote Play clients and Portal tools (Portal Launcher, PS Portal Console [Chinese UI only], PeaSyo, Chiaki-ng Android Extended, PS5Upload, Moonlight, Artemis, Better xCloud, F-Droid, Obtainium) or local `.apk` files with update detection and a storage budget bar (`~6.3 GB`, or `~8.8 GB` with `/sdcard/Extra`). |
-| **Update Android 15** | Android 15 • USB | **Untested** | **Fastbootd Quick Update** (`--gsi --images`, flashes only `system` and `vbmeta_system`, keeps `/sdcard/Extra` and user data) or **Full Recovery OTA** (`--gsi --no-wipe`). |
+| **Update Android 15** | Android 15 • USB | **Untested** | **Fastbootd Quick Update** (`--gsi --images`, flashes only `system` and `vbmeta_system`, keeps `/sdcard/Extra` and user data) or **Full Recovery OTA** (`--gsi --no-wipe`). Supports optional user-supplied `--widevine` L3 binary in Advanced Mode. |
 | **Revert to Stock Firmware** | Android 15 • USB | **Untested** | Builds a signed Sony `8.0.0` stock OTA (`--stock` only, keeps Q-HEN unlock/recovery and never exposes `--unpatched`). |
 | **Play Protect Certification** | Android 15 • USB | **Untested** | Reads your decimal GSF Android ID from `Checkin.xml`, pauses while you submit it to `google.com/android/uncertified/`, then triggers GMS check-in and clears old compliance caches. |
 | **Extra Storage** | Android 15 • USB `fastbootd` | **Untested** | Calculates 1 MiB-aligned unused space in `super` (keeping a 256 MiB reserve), creates/formats/mounts `/sdcard/Extra` (+~2.5 GB), or removes it cleanly. |
@@ -129,13 +133,29 @@ If you want the **100% offline air-gapped `PortALL` Wi-Fi hotspot** (recommended
 
 ## Tips for Temporary Root & Android 15
 
-- **Zero-internet Windows tip:** After clicking **`2. Prepare Offline Cache`** while online, you can connect both your Windows PC and Portal to an offline router (WAN cable unplugged) so Sony's servers are physically unreachable while running Temporary Root or Permanent Unlock.
-- **Turning off cleanly (Temporary Root):** When you're done with Temporary Root (or after cancelling at Step 7), hold **Power (~2-3s)** until the power menu pops up (*Turn Off* / *Restart*) and tap **Turn Off** before stopping the proxy or hotspot.
-- **App switching on stock firmware:** Stock `6.0.0-7.3.0` has no Android home or recents bar. Installing **[Portal Launcher](https://github.com/kyozxx/Portal-Launcher)** (~100 KB, top of the catalog) gives you a clean controller home screen right on stock firmware, or you can switch apps from PortALL's session panel. Installed APKs stay on `/data` across reboots (only root/ADB resets).
+- **Air-gapped Windows mode (no router needed):** On Windows 10/11, PortALL can start a built-in air-gapped Windows Mobile Hotspot (`Forwarding = Disabled` on IPv4 & IPv6 with a live watchdog) so Sony's servers are unreachable with zero extra hardware. Prefer a physical air-gap instead? After clicking **`2. Prepare Offline Cache`** while online, connect both your PC and Portal to an offline router with its WAN cable unplugged.
+- **Turning off cleanly (Temporary Root):** When you're done with Temporary Root (or after cancelling at Step 7), hold **Power (~2-3s)** until the power menu pops up (*Turn Off* / *Restart*) and tap **Turn Off** **before** stopping the proxy or hotspot.
+- **App switching on stock firmware:** Stock `6.0.0-7.3.0` has no Android home or recents bar. Installing **[Portal Launcher](https://github.com/kyozxx/Portal-Launcher)** (top of the catalog) gives you a clean controller home screen right on stock firmware, or you can switch apps from PortALL's session panel. Installed APKs stay on `/data` across reboots (only root/ADB resets).
 - **LAN HTTP Proxy Wi-Fi setup:** On the Portal, **Set Up Manually** is at the **bottom of the Wi-Fi scan list**. Don't tap your SSID directly (it connects with no proxy fields). After setting **Proxy = Use**, dismiss the keyboard and scroll down to Connect.
 - **Android 15 USB Hub tile:** On Q-HEN Android 15, the Quick Settings **USB Hub** tile defaults to **DualSense**, so your PC won't see the Portal over USB until you flip **USB Hub -> USB-C**. Flip it back to **DualSense** afterwards to get controller input back.
 - **Entering Recovery:** Keep USB-C **unplugged** while holding **Volume Up + Power** to enter Android Recovery, then plug USB-C in and choose *Apply update from ADB*.
 - **Troubleshooting logs:** Click **Save to Downloads** in PortALL's Active Session view to drop a clean `.log` file right into your Downloads folder.
+
+---
+
+## FAQ
+
+**My Portal is already on firmware `8.0.0` (or newer). Will this work?**
+No. Your Portal must be on **`7.3.0` or earlier** (check **Settings > System > System Software > System Software Information**). Sony patched the exploit in `8.0.0`.
+
+**On Windows, WSL2 says Virtual Machine Platform isn't enabled (or asks me to reboot).**
+Open PowerShell as Administrator, run `wsl --install --no-distribution`, reboot Windows, and double-click `Start-PortALL.cmd` again. If it still fails, enable virtualization in your PC BIOS (Intel VT-x or AMD SVM). Note: if you only want **Temporary Root** or **USB tools**, pick **`[1] Quick Mode (Native Windows)`** in `Start-PortALL.cmd` instead, which needs zero WSL and zero reboot.
+
+**The Portal browser froze or stalled after tapping Jailbreak.**
+Hold the **Power** button on your Portal (~3 seconds), tap **Restart**, and open **PS icon -> Sign In Manually** again. Tap **Jailbreak** only **once** and wait ~10-30 seconds.
+
+**How do I tell if my Portal is 16 GB or 128 GB?**
+Check the model number on the back or box: original 16 GB units are `CFI-Y1000`, `CFI-Y1001`, or `CFI-Y1016`. PortALL also checks the live hardware model at Step 7 and automatically blocks 128 GB models (`CFI-Y2100`, `CFI-Y2105`, `CFIJ-18100`).
 
 ---
 
