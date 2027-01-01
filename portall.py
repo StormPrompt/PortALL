@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PortALL: Local Web Wizard for PlayStation Portal (Q-HEN & qLiteOut)
+PortALL — Local Web Wizard for PlayStation Portal (Q-HEN & qLiteOut)
 Standard-library Python 3 only.
 """
 
@@ -13,14 +13,12 @@ import ipaddress
 import json
 import os
 import pathlib
-import platform
 import queue
 import re
 import secrets
 import select
 import shutil
 import signal
-import socket
 import stat
 import subprocess
 import sys
@@ -49,7 +47,6 @@ QREMOTELAN_DIR = WORK_DIR / "qRemoteLan"
 QREMOTELAN_META = QREMOTELAN_DIR / ".portall_tag"
 PLATFORM_TOOLS_DIR = WORK_DIR / "platform-tools"
 WIN_PLATFORM_TOOLS_DIR = WORK_DIR / "win-platform-tools"
-MITMPROXY_DIR = WORK_DIR / "mitmproxy"
 SESSION_TOKEN = secrets.token_hex(16)
 
 MIN_DISK_GB = 10
@@ -61,8 +58,7 @@ PLATFORM_TOOLS_URLS = {
     "windows": "https://dl.google.com/android/repository/platform-tools-latest-windows.zip",
     "macos": "https://dl.google.com/android/repository/platform-tools-latest-darwin.zip",
 }
-NATIVE_WIN_MAC_MODES = ("temp_root", "usb_apps", "play_protect", "extra_storage")
-EXPLOIT_ZIP_URL = "https://github.com/milh0usec/psportal-6.0.0-root/archive/refs/heads/main.zip"
+NATIVE_WIN_MAC_MODES = ("usb_apps", "play_protect", "extra_storage")
 WSL_ADB_PORT = "5038"
 WSL_FIREWALL_CMD = (
     "Start-Process powershell -Verb RunAs -ArgumentList '-NoExit','-Command',\""
@@ -86,12 +82,6 @@ MITMPROXY_TAR_URL = (
     f"https://downloads.mitmproxy.org/{MITMPROXY_VERSION}/"
     f"mitmproxy-{MITMPROXY_VERSION}-linux-x86_64.tar.gz"
 )
-MITMPROXY_URLS = {
-    "linux": MITMPROXY_TAR_URL,
-    "windows": f"https://downloads.mitmproxy.org/{MITMPROXY_VERSION}/mitmproxy-{MITMPROXY_VERSION}-windows-x86_64.zip",
-    "macos_arm64": f"https://downloads.mitmproxy.org/{MITMPROXY_VERSION}/mitmproxy-{MITMPROXY_VERSION}-macos-arm64.tar.gz",
-    "macos_x86_64": f"https://downloads.mitmproxy.org/{MITMPROXY_VERSION}/mitmproxy-{MITMPROXY_VERSION}-macos-x86_64.tar.gz",
-}
 QHEN_RELEASE_BASE = "https://github.com/TheOfficialFloW/Q-HEN/releases/latest/download"
 QHEN_ARCHIVE_CANDIDATES = (
     ("Q-HEN.zip", "Q-HEN.zip.sha256"),
@@ -179,7 +169,7 @@ FREE_APP_CATALOG = [
         "name": "Portal Launcher",
         "author": "kyozxx",
         "category": "Portal Home Screen",
-        "desc": "Lightweight (~100 KB) controller-first home screen. Works on both Q-HEN Android 15 and stock Temporary Root.",
+        "desc": "Lightweight (~100 KB) controller-first home screen — works on both Q-HEN Android 15 and stock Temporary Root.",
         "est_mb": 0.1,
         "recommended": True,
         "source": "github",
@@ -334,7 +324,7 @@ PORTAL_LOCKED_HTML = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>PortALL: Connected</title>
+<title>PortALL — Connected</title>
 <style>
   body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
          background: #0f172a; color: #eef2f6; font-family: system-ui, -apple-system, sans-serif; padding: 24px; }
@@ -349,7 +339,7 @@ PORTAL_LOCKED_HTML = """<!DOCTYPE html>
 <body>
   <div class="box">
     <h1>Connected to PortALL</h1>
-    <p><strong>Hands off the Portal, and watch your PC screen to continue.</strong></p>
+    <p><strong>Hands off the Portal &mdash; watch your PC screen to continue.</strong></p>
     <p>PortALL is now communicating with your Portal in the background.</p>
     <div class="warn">Do NOT power off until PortALL tells you it is safe.</div>
   </div>
@@ -367,12 +357,12 @@ PORTAL_INJECT_SCRIPT = r"""<script>
     try { sessionStorage.setItem(LOCK_KEY, "1"); } catch (e) {}
     try { window.close = function() {}; } catch (e) {}
     var apply = function() {
-      document.title = "PortALL: Connected";
+      document.title = "PortALL — Connected";
       document.body.style.cssText = "margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#eef2f6;font-family:system-ui,sans-serif;padding:24px;";
       document.body.innerHTML =
         '<div style="max-width:560px;background:#1b263b;border:2px solid rgba(146,210,170,0.55);border-radius:16px;padding:28px;text-align:center;">' +
         '<h1 style="margin:0 0 12px;font-size:1.75rem;color:#bfe8cd;">Connected to PortALL</h1>' +
-        '<p style="margin:8px 0;font-size:1.05rem;line-height:1.5;color:#cbd5e1;"><strong>Hands off the Portal, and watch your PC screen to continue.</strong></p>' +
+        '<p style="margin:8px 0;font-size:1.05rem;line-height:1.5;color:#cbd5e1;"><strong>Hands off the Portal &mdash; watch your PC screen to continue.</strong></p>' +
         '<p style="margin:8px 0;font-size:1rem;color:#cbd5e1;">PortALL is working with your Portal in the background.</p>' +
         '<div style="margin-top:16px;padding:12px;border-radius:10px;background:rgba(251,191,36,0.12);border:1px solid rgba(217,155,45,0.45);color:#f6d58c;font-size:0.95rem;">Keep hands off until PortALL tells you it is safe to proceed or power off.</div>' +
         '</div>';
@@ -420,7 +410,7 @@ PORTAL_INJECT_SCRIPT = r"""<script>
 
 
 def set_work_dir(path_str):
-    global WORK_DIR, QHEN_DIR, CACHE_DIR, APK_DIR, META_FILE, UI_META_FILE, DECRYPTED_ZIP, LOGS_DIR, QREMOTELAN_DIR, QREMOTELAN_META, PLATFORM_TOOLS_DIR, WIN_PLATFORM_TOOLS_DIR, MITMPROXY_DIR
+    global WORK_DIR, QHEN_DIR, CACHE_DIR, APK_DIR, META_FILE, UI_META_FILE, DECRYPTED_ZIP, LOGS_DIR, QREMOTELAN_DIR, QREMOTELAN_META, PLATFORM_TOOLS_DIR, WIN_PLATFORM_TOOLS_DIR
     WORK_DIR = pathlib.Path(path_str).expanduser().resolve()
     QHEN_DIR = WORK_DIR / "Q-HEN"
     CACHE_DIR = WORK_DIR / "offline-cache"
@@ -433,7 +423,6 @@ def set_work_dir(path_str):
     QREMOTELAN_META = QREMOTELAN_DIR / ".portall_tag"
     PLATFORM_TOOLS_DIR = WORK_DIR / "platform-tools"
     WIN_PLATFORM_TOOLS_DIR = WORK_DIR / "win-platform-tools"
-    MITMPROXY_DIR = WORK_DIR / "mitmproxy"
 
 
 def resolve_qhen_bin(name):
@@ -578,11 +567,7 @@ def qremotelan_status():
             )
         except OSError:
             frida_cached = False
-    venv_ready = (
-        (QREMOTELAN_DIR / ".venv/bin/python").is_file()
-        or (QREMOTELAN_DIR / ".venv/bin/python3").is_file()
-        or (QREMOTELAN_DIR / ".venv/Scripts/python.exe").is_file()
-    )
+    venv_ready = (QREMOTELAN_DIR / ".venv/bin/python").is_file() or (QREMOTELAN_DIR / ".venv/bin/python3").is_file()
     ps5_payload = QREMOTELAN_DIR / "ps5/dist/qremotelan.elf"
     return {
         "installed": bool(script),
@@ -727,8 +712,10 @@ def parse_nmcli_wifi_output(text):
 def detect_active_wifi_info(platform_mode=None):
     """Detect active Wi-Fi SSID and security type for the Portal Proxy Setup Card (never reads passwords)."""
     pmode = platform_mode or detect_platform_mode()
-    if pmode in ("wsl2", "windows"):
-        netsh = find_netsh_exe()
+    if pmode == "wsl2":
+        netsh = shutil.which("netsh.exe") or (
+            "/mnt/c/Windows/System32/netsh.exe" if os.path.exists("/mnt/c/Windows/System32/netsh.exe") else None
+        )
         if netsh:
             try:
                 res = subprocess.run([netsh, "wlan", "show", "interfaces"], capture_output=True, text=True, errors="replace", timeout=4)
@@ -736,17 +723,6 @@ def detect_active_wifi_info(platform_mode=None):
                     return parse_netsh_wlan_output(res.stdout)
             except Exception:
                 pass
-    elif pmode == "macos":
-        ns = shutil.which("networksetup")
-        if ns:
-            for iface in ("en0", "en1"):
-                try:
-                    res = subprocess.run([ns, "-getairportnetwork", iface], capture_output=True, text=True, errors="replace", timeout=3)
-                    m = re.search(r"Current Wi-Fi Network:\s*(.+)", res.stdout or "")
-                    if res.returncode == 0 and m and m.group(1).strip():
-                        return {"connected_wifi": True, "ssid": m.group(1).strip(), "security": "WPA2-PSK"}
-                except Exception:
-                    pass
     elif pmode == "linux":
         nmcli = shutil.which("nmcli")
         if nmcli:
@@ -768,413 +744,6 @@ def detect_active_wifi_info(platform_mode=None):
             except Exception:
                 pass
     return {"connected_wifi": False, "ssid": "", "security": ""}
-
-
-def find_powershell_exe():
-    for cand in (
-        shutil.which("powershell.exe"),
-        shutil.which("pwsh.exe"),
-        "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
-        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-    ):
-        if cand and os.path.exists(cand):
-            return cand
-    return None
-
-
-def find_netsh_exe():
-    for cand in (
-        shutil.which("netsh.exe"),
-        "/mnt/c/Windows/System32/netsh.exe",
-        "C:\\Windows\\System32\\netsh.exe",
-    ):
-        if cand and os.path.exists(cand):
-            return cand
-    return None
-
-
-def detect_wsl_ipv4(ips_text=None):
-    """Return WSL2's primary non-loopback IPv4 address."""
-    if ips_text is None:
-        try:
-            res = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=3)
-            ips_text = res.stdout or ""
-        except Exception:
-            return ""
-    for tok in (ips_text or "").split():
-        if re.match(r"^\d+\.\d+\.\d+\.\d+$", tok) and not tok.startswith("127."):
-            return tok
-    return ""
-
-
-def detect_lan_ipv4(platform_mode=None):
-    """Best-effort detection of the host PC's LAN IPv4 address for the Portal Proxy Setup Card."""
-    env_ip = (os.environ.get("PORTALL_WIN_LAN_IP") or "").strip()
-    if env_ip and re.match(r"^\d+\.\d+\.\d+\.\d+$", env_ip) and not env_ip.startswith("127."):
-        return env_ip
-    pmode = platform_mode or detect_platform_mode()
-    if pmode == "wsl2":
-        ps = find_powershell_exe()
-        if ps:
-            try:
-                ps_script = (
-                    "$ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | "
-                    "Where-Object { $_.IPAddress -notmatch '^(127\\.|169\\.254\\.)' -and "
-                    "$_.InterfaceAlias -notmatch 'WSL|vEthernet|Loopback|Docker|Tailscale|ZeroTier' } | "
-                    "Sort-Object -Property @{Expression={if($_.InterfaceAlias -match 'Wi-Fi|Ethernet') {0} else {1}}}, InterfaceMetric; "
-                    "if ($ips) { $ips[0].IPAddress }"
-                )
-                res = subprocess.run([ps, "-NoProfile", "-Command", ps_script], capture_output=True, text=True, errors="replace", timeout=4)
-                ip = (res.stdout or "").strip().splitlines()[-1].strip() if (res.returncode == 0 and (res.stdout or "").strip()) else ""
-                if re.match(r"^\d+\.\d+\.\d+\.\d+$", ip) and not ip.startswith("127."):
-                    return ip
-            except Exception:
-                pass
-    try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            sock.connect(("192.0.2.1", 80))
-            ip = sock.getsockname()[0]
-            if ip and not ip.startswith("127."):
-                return ip
-        finally:
-            sock.close()
-    except Exception:
-        pass
-    if pmode in ("linux", "wsl2"):
-        wsl_ip = detect_wsl_ipv4()
-        if wsl_ip:
-            return wsl_ip
-    return "127.0.0.1"
-
-
-def parse_portproxy_output(text, listen_port=8080, target_ip=""):
-    """Parse 'netsh interface portproxy show v4tov4' output for an active listen_port rule."""
-    port_s = str(listen_port)
-    for raw in (text or "").splitlines():
-        cols = raw.split()
-        if len(cols) >= 4 and cols[1] == port_s and cols[3] == port_s:
-            if cols[0] in ("0.0.0.0", "*"):
-                if not target_ip or cols[2] == target_ip:
-                    return True
-    return False
-
-
-def build_windows_net_fix_cmd(platform_mode=None, wsl_ip="", nat_mode=False, port=8080):
-    """Build a single self-elevating PowerShell command for Firewall (+ WSL2 NAT portproxy if needed)."""
-    pmode = platform_mode or detect_platform_mode()
-    parts = [
-        f"Remove-NetFirewallRule -DisplayName 'PortALL Q-HEN Proxy ({port})' -ErrorAction SilentlyContinue",
-        f"New-NetFirewallRule -DisplayName 'PortALL Q-HEN Proxy ({port})' -Direction Inbound -Protocol TCP -LocalPort {port} -RemoteAddress LocalSubnet -Action Allow | Out-Null",
-    ]
-    if pmode == "wsl2":
-        parts.append(
-            f"if (Get-Command New-NetFirewallHyperVRule -ErrorAction SilentlyContinue) {{ "
-            f"Remove-NetFirewallHyperVRule -Name 'PortALL-QHEN-{port}' -ErrorAction SilentlyContinue; "
-            f"New-NetFirewallHyperVRule -Name 'PortALL-QHEN-{port}' -DisplayName 'PortALL Q-HEN Proxy ({port})' "
-            f"-VMCreatorId '{{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}}' -Direction Inbound -Protocol TCP "
-            f"-LocalPorts {port} -RemoteAddresses LocalSubnet -Action Allow | Out-Null }}"
-        )
-        if nat_mode and wsl_ip and re.match(r"^\d+\.\d+\.\d+\.\d+$", wsl_ip):
-            parts.append(
-                f"netsh interface portproxy delete v4tov4 listenport={port} listenaddress=0.0.0.0 2>$null | Out-Null"
-            )
-            parts.append(
-                f"netsh interface portproxy add v4tov4 listenport={port} listenaddress=0.0.0.0 connectport={port} connectaddress={wsl_ip} | Out-Null"
-            )
-    parts.append("Write-Host 'PortALL Windows network & firewall setup complete!' -ForegroundColor Green; Start-Sleep -Seconds 2")
-    inner = "; ".join(parts).replace('"', '\\"')
-    return f"Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-Command',\"{inner}\""
-
-
-def check_windows_proxy_network(platform_mode=None, port=8080):
-    """Inspect Windows Firewall (+ WSL2 NAT portproxy) status for TCP port 8080."""
-    pmode = platform_mode or detect_platform_mode()
-    if pmode not in ("windows", "wsl2"):
-        return {
-            "applicable": False,
-            "firewall_ok": True,
-            "portproxy_ok": True,
-            "nat_mode": False,
-            "wsl_ip": "",
-            "win_lan_ip": "",
-            "needs_fix": False,
-            "fix_cmd": "",
-        }
-    nat_mode = detect_wsl_nat_mode() if pmode == "wsl2" else False
-    wsl_ip = detect_wsl_ipv4() if pmode == "wsl2" else ""
-    win_lan_ip = detect_lan_ipv4(platform_mode=pmode)
-    firewall_ok = False
-    portproxy_ok = not nat_mode
-    ps = find_powershell_exe()
-    if ps:
-        try:
-            probe_cmd = (
-                f"$fw = Get-NetFirewallRule -DisplayName 'PortALL Q-HEN Proxy ({port})' -ErrorAction SilentlyContinue; "
-                f"if ($fw) {{ 'FW_OK' }} else {{ 'FW_NO' }}"
-            )
-            res = subprocess.run([ps, "-NoProfile", "-Command", probe_cmd], capture_output=True, text=True, errors="replace", timeout=4)
-            firewall_ok = "FW_OK" in (res.stdout or "")
-        except Exception:
-            pass
-    if nat_mode:
-        netsh = find_netsh_exe()
-        if netsh:
-            try:
-                res = subprocess.run([netsh, "interface", "portproxy", "show", "v4tov4"], capture_output=True, text=True, errors="replace", timeout=4)
-                portproxy_ok = parse_portproxy_output(res.stdout or "", listen_port=port, target_ip=wsl_ip)
-            except Exception:
-                portproxy_ok = False
-    fix_cmd = build_windows_net_fix_cmd(platform_mode=pmode, wsl_ip=wsl_ip, nat_mode=nat_mode, port=port)
-    return {
-        "applicable": True,
-        "firewall_ok": firewall_ok,
-        "portproxy_ok": portproxy_ok,
-        "nat_mode": nat_mode,
-        "wsl_ip": wsl_ip,
-        "win_lan_ip": win_lan_ip,
-        "needs_fix": (not firewall_ok) or (nat_mode and not portproxy_ok),
-        "fix_cmd": fix_cmd,
-    }
-
-
-def trigger_windows_network_fix(platform_mode=None, port=8080):
-    """Trigger the native Windows UAC prompt via PowerShell to configure Firewall (+ NAT portproxy on WSL2)."""
-    pmode = platform_mode or detect_platform_mode()
-    if pmode not in ("windows", "wsl2"):
-        raise RuntimeError("Windows network setup is only applicable on Windows or WSL2.")
-    ps = find_powershell_exe()
-    if not ps:
-        raise RuntimeError("powershell.exe not found. Run the PowerShell command manually.")
-    info = check_windows_proxy_network(platform_mode=pmode, port=port)
-    cmd = info.get("fix_cmd") or build_windows_net_fix_cmd(platform_mode=pmode, port=port)
-    res = subprocess.run([ps, "-NoProfile", "-Command", cmd], capture_output=True, text=True, errors="replace", timeout=60)
-    if res.returncode != 0:
-        err = (res.stderr or res.stdout or "").strip()
-        raise RuntimeError(f"Windows UAC setup was cancelled or failed: {err or 'exit ' + str(res.returncode)}")
-    return check_windows_proxy_network(platform_mode=pmode, port=port)
-
-
-def _wsl_path_from_win(win_path):
-    win_path = (win_path or "").strip()
-    if not win_path:
-        return None
-    wslpath = shutil.which("wslpath")
-    if wslpath:
-        try:
-            res = subprocess.run([wslpath, "-u", win_path], capture_output=True, text=True, timeout=4)
-            if res.returncode == 0 and res.stdout.strip():
-                return pathlib.Path(res.stdout.strip())
-        except Exception:
-            pass
-    m = re.match(r"^([A-Za-z]):[\\/](.*)$", win_path)
-    if m:
-        drive = m.group(1).lower()
-        rest = m.group(2).replace("\\", "/")
-        return pathlib.Path(f"/mnt/{drive}/{rest}")
-    return None
-
-
-def detect_downloads_dir(platform_mode=None):
-    """Return the user's Downloads folder (Windows Downloads on Windows/WSL2, ~/Downloads on Linux/macOS)."""
-    env_dl = (os.environ.get("PORTALL_WIN_DOWNLOADS") or "").strip()
-    if env_dl:
-        p = pathlib.Path(env_dl)
-        if p.is_dir():
-            return p
-    pmode = platform_mode or detect_platform_mode()
-    if pmode == "wsl2":
-        ps = find_powershell_exe()
-        if ps:
-            try:
-                res = subprocess.run(
-                    [ps, "-NoProfile", "-Command", "Join-Path $env:USERPROFILE 'Downloads'"],
-                    capture_output=True, text=True, errors="replace", timeout=4,
-                )
-                if res.returncode == 0 and res.stdout.strip():
-                    p = _wsl_path_from_win(res.stdout.strip().splitlines()[-1])
-                    if p and p.is_dir():
-                        return p
-            except Exception:
-                pass
-    cand = HOME / "Downloads"
-    if cand.is_dir():
-        return cand
-    return WORK_DIR
-
-
-def detect_desktop_dir(platform_mode=None):
-    """Return the Windows Desktop path (or None if unavailable)."""
-    pmode = platform_mode or detect_platform_mode()
-    if pmode == "windows":
-        cand = HOME / "Desktop"
-        if cand.is_dir():
-            return cand
-        ps = find_powershell_exe()
-        if ps:
-            try:
-                res = subprocess.run(
-                    [ps, "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"],
-                    capture_output=True, text=True, errors="replace", timeout=4,
-                )
-                if res.returncode == 0 and res.stdout.strip():
-                    return pathlib.Path(res.stdout.strip().splitlines()[-1])
-            except Exception:
-                pass
-        return HOME / "Desktop"
-    if pmode == "wsl2":
-        ps = find_powershell_exe()
-        if ps:
-            try:
-                res = subprocess.run(
-                    [ps, "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"],
-                    capture_output=True, text=True, errors="replace", timeout=4,
-                )
-                if res.returncode == 0 and res.stdout.strip():
-                    return _wsl_path_from_win(res.stdout.strip().splitlines()[-1])
-            except Exception:
-                pass
-    return None
-
-
-def create_windows_desktop_shortcut(script_path=None, platform_mode=None):
-    """Create a double-clickable PortALL.cmd launcher on the Windows Desktop."""
-    pmode = platform_mode or detect_platform_mode()
-    if pmode not in ("windows", "wsl2"):
-        raise RuntimeError("Desktop shortcut creation is only supported on Windows and WSL2.")
-    desktop = detect_desktop_dir(platform_mode=pmode)
-    if not desktop or not desktop.is_dir():
-        raise RuntimeError("Could not locate your Windows Desktop folder.")
-    sp = pathlib.Path(script_path or __file__).resolve()
-    shortcut = desktop / "PortALL.cmd"
-    if pmode == "windows":
-        start_cmd = sp.parent / "Start-PortALL.cmd"
-        if start_cmd.is_file():
-            content = f'@echo off\r\ncall "{start_cmd}" --native\r\n'
-        else:
-            content = f'@echo off\r\ntitle PortALL\r\npython "{sp}"\r\npause\r\n'
-    else:
-        distro = (os.environ.get("WSL_DISTRO_NAME") or "Ubuntu").strip()
-        user_flag = "-u root " if (hasattr(os, "geteuid") and os.geteuid() == 0) else ""
-        content = (
-            "@echo off\r\n"
-            "title PortALL (WSL2 Full Mode)\r\n"
-            f'wsl.exe -d {distro} {user_flag}-- bash -lc "cd \'{sp.parent}\' && python3 \'{sp}\'"\r\n'
-            "pause\r\n"
-        )
-    shortcut.write_text(content, encoding="utf-8")
-    return shortcut
-
-
-def extract_archive_safe(archive_path, dest_dir, strip_top_dir=False, exec_names=()):
-    """Safely extract a .zip or .tar.gz archive into dest_dir (blocks path traversal and symlinks)."""
-    archive_path = pathlib.Path(archive_path)
-    dest_dir = pathlib.Path(dest_dir)
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest_resolved = dest_dir.resolve()
-    exec_lower = {n.lower() for n in exec_names}
-
-    if zipfile.is_zipfile(archive_path):
-        with zipfile.ZipFile(archive_path, "r") as zf:
-            entries = zf.infolist()
-            strip_prefix = ""
-            if strip_top_dir:
-                tops = {pathlib.PurePosixPath(i.filename).parts[0] for i in entries if pathlib.PurePosixPath(i.filename).parts}
-                if len(tops) == 1:
-                    strip_prefix = next(iter(tops)) + "/"
-            validated = []
-            for info in entries:
-                rel = info.filename
-                if strip_prefix:
-                    if rel == strip_prefix or rel == strip_prefix.rstrip("/"):
-                        continue
-                    if rel.startswith(strip_prefix):
-                        rel = rel[len(strip_prefix):]
-                if not rel:
-                    continue
-                target = (dest_dir / rel).resolve()
-                if dest_resolved not in target.parents and target != dest_resolved:
-                    raise RuntimeError(f"Unsafe path in {archive_path.name}: {info.filename}")
-                mode = (info.external_attr >> 16) & 0o177777
-                if stat.S_ISLNK(mode):
-                    raise RuntimeError(f"Unsafe symlink in {archive_path.name}: {info.filename}")
-                validated.append((info, target))
-            for info, target in validated:
-                if info.is_dir():
-                    target.mkdir(parents=True, exist_ok=True)
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with zf.open(info, "r") as src, target.open("wb") as dst:
-                    shutil.copyfileobj(src, dst)
-                perm = (info.external_attr >> 16) & 0o777
-                if perm:
-                    try:
-                        target.chmod(perm)
-                    except OSError:
-                        pass
-                if target.name.lower() in exec_lower:
-                    try:
-                        target.chmod(0o755)
-                    except OSError:
-                        pass
-        return
-
-    with tarfile.open(archive_path, "r:*") as tf:
-        members = tf.getmembers()
-        strip_prefix = ""
-        if strip_top_dir:
-            tops = set()
-            for m in members:
-                r0 = m.name
-                while r0.startswith("./"):
-                    r0 = r0[2:]
-                parts = pathlib.PurePosixPath(r0).parts
-                if parts:
-                    tops.add(parts[0])
-            if len(tops) == 1:
-                strip_prefix = next(iter(tops)) + "/"
-        validated = []
-        for m in members:
-            if m.issym() or m.islnk() or m.isdev():
-                raise RuntimeError(f"Unsafe tar member in {archive_path.name}: {m.name}")
-            rel = m.name
-            while rel.startswith("./"):
-                rel = rel[2:]
-            if rel.startswith("/") or ".." in pathlib.PurePosixPath(rel).parts:
-                raise RuntimeError(f"Unsafe path in {archive_path.name}: {m.name}")
-            if strip_prefix:
-                if rel == strip_prefix or rel == strip_prefix.rstrip("/"):
-                    continue
-                if rel.startswith(strip_prefix):
-                    rel = rel[len(strip_prefix):]
-            if not rel:
-                continue
-            target = (dest_dir / rel).resolve()
-            if dest_resolved not in target.parents and target != dest_resolved:
-                raise RuntimeError(f"Unsafe path in {archive_path.name}: {m.name}")
-            validated.append((m, target))
-        for m, target in validated:
-            if m.isdir():
-                target.mkdir(parents=True, exist_ok=True)
-                continue
-            if not m.isfile():
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            src = tf.extractfile(m)
-            if src is None:
-                continue
-            with src, target.open("wb") as dst:
-                shutil.copyfileobj(src, dst)
-            if m.mode:
-                try:
-                    target.chmod(m.mode & 0o777)
-                except OSError:
-                    pass
-            if target.name.lower() in exec_lower:
-                try:
-                    target.chmod(0o755)
-                except OSError:
-                    pass
 
 
 def detect_wsl_nat_mode(ips_text=None, wslconfig_paths=None):
@@ -1360,42 +929,8 @@ def apk_sizes_are_stale():
     return False
 
 
-def resolve_mitmdump_bin(platform_mode=None):
-    pmode = platform_mode or detect_platform_mode()
-    if pmode == "windows":
-        for cand in (
-            MITMPROXY_DIR / "mitmdump.exe",
-            MITMPROXY_DIR / "mitmdump",
-        ):
-            if cand.is_file():
-                return str(cand)
-        if MITMPROXY_DIR.is_dir():
-            for found in MITMPROXY_DIR.rglob("mitmdump.exe"):
-                if found.is_file():
-                    return str(found)
-        return shutil.which("mitmdump.exe") or shutil.which("mitmdump")
-    if pmode == "macos":
-        for cand in (
-            MITMPROXY_DIR / "mitmdump",
-            MITMPROXY_DIR / "mitmproxy.app/Contents/MacOS/mitmdump",
-            pathlib.Path("/opt/homebrew/bin/mitmdump"),
-            pathlib.Path("/usr/local/bin/mitmdump"),
-        ):
-            if cand.is_file():
-                return str(cand)
-        if MITMPROXY_DIR.is_dir():
-            for found in MITMPROXY_DIR.rglob("mitmdump"):
-                if found.is_file():
-                    return str(found)
-        return shutil.which("mitmdump")
-    local_bin = MITMPROXY_DIR / "mitmdump"
-    if local_bin.is_file():
-        return str(local_bin)
-    return shutil.which("mitmdump") or ("/usr/bin/mitmdump" if os.path.exists("/usr/bin/mitmdump") else None)
-
-
-def check_mitmproxy_emudhra(platform_mode=None):
-    mitm_bin = resolve_mitmdump_bin(platform_mode=platform_mode)
+def check_mitmproxy_emudhra():
+    mitm_bin = shutil.which("mitmdump") or ("/usr/bin/mitmdump" if os.path.exists("/usr/bin/mitmdump") else None)
     if not mitm_bin:
         return False
     try:
@@ -1411,744 +946,6 @@ def check_mitmproxy_emudhra(platform_mode=None):
         return "--emudhra" in (res.stdout or "")
     except Exception:
         return False
-
-
-def render_native_pup_watch_addon(local_port, proxy_port=8080):
-    """Render the hardened offline air-gap mitmdump addon (mirrors Q-HEN's patched mitm.rs with QHEN_OFFLINE=1)."""
-    allow_hosts_re = (
-        r"(?i)^(?:(?:.+\.)?(?:playstation\.com|ca\.account\.sony\.com|playstation\.net|"
-        r"gstatic\.com|google\.com|connectivitycheck\.android\.com)(?::\d+)?|[^:]+:80)$"
-    )
-    blocked_hosts_re = r"(?i)^(?:.+\.)?(?:bugsnag\.com|telemetry-web\.api\.playstation\.com)(?::\d+)?$"
-    return f'''import os
-import re
-import threading
-import urllib.request
-
-from mitmproxy import http
-from mitmproxy.proxy import commands, layer
-from mitmproxy.proxy.layers.tls import parse_client_hello
-
-ALLOW_HOSTS_RE = re.compile(r"{allow_hosts_re}")
-BLOCKED_HOSTS_RE = re.compile(r"{blocked_hosts_re}")
-INTERNAL_PREFIXES = ("/_report",)
-SIGNIN_HOST = "ca.account.sony.com"
-TLS_HANDSHAKE_RECORD = 0x16
-PROXY_PORT = {int(proxy_port)}
-LOCAL_PORT = {int(local_port)}
-SELF_PROXY_BODY = b"Direct request to proxy address rejected.\\n"
-LOCAL_HOSTS = ("localhost", "0.0.0.0", "::", "::1")
-NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
-
-
-def _is_blocked_host(host):
-    return bool(host and BLOCKED_HOSTS_RE.match(host))
-
-
-def _normalize_host(host):
-    if not host:
-        return ""
-    return host.strip().strip("[]").removeprefix("::ffff:").lower()
-
-
-def _is_self_proxy(flow):
-    if flow.request.port != PROXY_PORT:
-        return False
-    host = _normalize_host(flow.request.host)
-    if not host:
-        return False
-    if host in LOCAL_HOSTS or host.startswith("127."):
-        return True
-    sock = flow.client_conn.sockname
-    return bool(sock and host == _normalize_host(sock[0]))
-
-
-def _reject_self_proxy(flow):
-    flow.response = http.Response.make(
-        400, SELF_PROXY_BODY, {{"Content-Length": str(len(SELF_PROXY_BODY))}}
-    )
-
-
-class _DropLayer(layer.Layer):
-    def _handle_event(self, event):
-        yield commands.CloseConnection(self.context.client)
-
-
-def _notify(path, payload):
-    try:
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{{LOCAL_PORT}}{{path}}",
-            data=payload.encode("utf-8"),
-            method="POST",
-        )
-        NO_PROXY_OPENER.open(req, timeout=1.0).close()
-    except Exception:
-        pass
-
-
-def _notify_async(path, payload):
-    threading.Thread(target=_notify, args=(path, payload), daemon=True).start()
-
-
-def _format_tls_target(address, sni):
-    if not address:
-        return sni
-    host, port = address[0], address[1]
-    hp = f"{{host}}:{{port}}"
-    if not sni or sni.lower() == host.lower():
-        return hp
-    return f"{{sni}} ({{hp}})"
-
-
-class NativeOfflinePupWatch:
-    def __init__(self):
-        self.seen_clients = set()
-        self.seen_passthrough = set()
-
-    def _record_client(self, flow):
-        peer = flow.client_conn.peername
-        if not peer:
-            return
-        ip = peer[0].removeprefix("::ffff:")
-        if ip.startswith("127.") or ip == "::1":
-            return
-        if ip not in self.seen_clients:
-            self.seen_clients.add(ip)
-            _notify_async("/__client", ip)
-        flow.request.headers["X-QHen-Client"] = ip
-
-    def http_connect(self, flow):
-        if _is_self_proxy(flow):
-            _reject_self_proxy(flow)
-            return
-        host = flow.request.host
-        if _is_blocked_host(host):
-            _notify_async("/__req", f"Blocked host (CONNECT): {{host}}:{{flow.request.port}}")
-            flow.kill()
-
-    def next_layer(self, data):
-        server = data.context.server
-        if not server or not server.address:
-            return
-        host, port = server.address[0], server.address[1]
-        if host == "127.0.0.1" and port == LOCAL_PORT:
-            return
-        if _is_blocked_host(host):
-            data.layer = _DropLayer(data.context)
-            return
-        raw = data.data_client()
-        if not raw or raw[0] != TLS_HANDSHAKE_RECORD:
-            return
-        try:
-            client_hello = parse_client_hello(raw)
-        except Exception:
-            return
-        if client_hello is None:
-            return
-        sni = client_hello.sni
-        if _is_blocked_host(sni):
-            data.layer = _DropLayer(data.context)
-            return
-        hp = f"{{host}}:{{port}}"
-        if ALLOW_HOSTS_RE.match(hp) or (sni and ALLOW_HOSTS_RE.match(sni)):
-            return
-        data.layer = _DropLayer(data.context)
-        if server.id not in self.seen_passthrough:
-            self.seen_passthrough.add(server.id)
-            target = _format_tls_target(server.address, sni)
-            if target:
-                _notify_async("/__req", f"Offline drop TLS: {{target}}")
-
-    def server_connect(self, data):
-        if data.server.address:
-            host, port = data.server.address[0], data.server.address[1]
-            if not (host == "127.0.0.1" and port == LOCAL_PORT):
-                data.server.error = f"Blocked upstream connection in offline mode: {{host}}:{{port}}"
-                _notify_async("/__req", f"Offline blocked upstream: {{host}}:{{port}}")
-
-    def server_disconnected(self, data):
-        self.seen_passthrough.discard(data.server.id)
-
-    def request(self, flow):
-        if flow.request.host == "127.0.0.1" and flow.request.port == LOCAL_PORT:
-            self._record_client(flow)
-            return
-        if _is_self_proxy(flow):
-            _reject_self_proxy(flow)
-            return
-        self._record_client(flow)
-        pretty_host = _normalize_host(flow.request.pretty_host)
-        raw_host = _normalize_host(flow.request.host)
-        if _is_blocked_host(pretty_host) or _is_blocked_host(raw_host):
-            flow.response = http.Response.make(204, b"", {{"Content-Length": "0"}})
-            _notify_async("/__req", f"Blocked: {{flow.request.method}} {{flow.request.pretty_url}}")
-            return
-        req_path = flow.request.path.split("?", 1)[0].split("#", 1)[0].lower()
-        if pretty_host == SIGNIN_HOST or raw_host == SIGNIN_HOST:
-            if (
-                req_path.startswith(INTERNAL_PREFIXES)
-                or req_path.endswith((".js", ".mjs", ".wasm", ".json", ".css", ".bin", ".so", ".png", ".webp", ".svg", ".ico", ".txt"))
-                or (flow.request.method in ("GET", "HEAD") and (req_path == "/" or req_path.startswith("/api/authz/v3/oauth/authorize")))
-            ):
-                return
-            flow.response = http.Response.make(204, b"", {{"Content-Length": "0"}})
-            return
-        if req_path.startswith(INTERNAL_PREFIXES):
-            return
-        if (pretty_host == "playstation.com" or pretty_host.endswith(".playstation.com")) and flow.request.method in ("GET", "HEAD"):
-            return
-        if req_path.endswith(("/info.json", ".pup")):
-            flow.response = http.Response.make(404, b"", {{"Content-Length": "0"}})
-            _notify_async("/__req", f"Offline 404: {{flow.request.method}} {{flow.request.pretty_url}}")
-            return
-        flow.response = http.Response.make(204, b"", {{"Content-Length": "0"}})
-        _notify_async("/__req", f"Offline 204: {{flow.request.method}} {{flow.request.pretty_url}}")
-
-
-addons = [NativeOfflinePupWatch()]
-'''
-
-
-def build_native_mitmdump_args(mitm_bin, addon_path, conf_dir, local_port, proxy_port=8080):
-    """Build mitmdump --mode regular --emudhra CLI arguments matching Q-HEN's mitm.rs."""
-    allow_hosts_re = (
-        r"(?i)^(?:(?:.+\.)?(?:playstation\.com|ca\.account\.sony\.com|playstation\.net|"
-        r"gstatic\.com|google\.com|connectivitycheck\.android\.com)(?::\d+)?|[^:]+:80)$"
-    )
-    routed_re = r"(?:[a-zA-Z0-9-]+\.)*(?:playstation\.com|ca\.account\.sony\.com)(?::\d+)?"
-    page_re = r"(?:[a-zA-Z0-9-]+\.)*(?:playstation\.com)(?::\d+)?"
-    signin_re = r"ca\.account\.sony\.com"
-    base = f"http://127.0.0.1:{int(local_port)}"
-    rules = [
-        rf"#(?i)^https?://({routed_re})(/_report(?:\?.*)?)$#{base}\2",
-        rf"@(?i)^https?://({routed_re})(/[^?#]+\.(?:js|mjs|wasm|json|css|bin|so|png|webp|svg|ico|txt)(?:\?.*)?)$@{base}\2",
-        rf"#~hq ^accept:.*text/html#(?i)^https?://({page_re})(/.*)$#{base}/__page/\1\2",
-        rf"#~m ^GET$#(?i)^https?://({page_re})/?((?:\?.*)?)$#{base}/__page/\1/\2",
-        rf"#~m ^GET$#(?i)^https?://({signin_re}(?::\d+)?)(/api/authz/v3/oauth/authorize(?:/.*)?(?:\?.*)?|/?(?:\?.*)?)$#{base}/__page/\1\2",
-        rf"#~m ^HEAD$#(?i)^https?://({signin_re}(?::\d+)?)(/api/authz/v3/oauth/authorize(?:/.*)?(?:\?.*)?|/?(?:\?.*)?)$#{base}/__page/\1\2",
-    ]
-    args = [
-        str(mitm_bin),
-        "-p", str(proxy_port),
-        "--mode", "regular",
-        "--showhost",
-        "--emudhra",
-        "-s", str(addon_path),
-        "--set", f"confdir={conf_dir}",
-        "--set", "connection_strategy=lazy",
-        "--set", "upstream_cert=false",
-        "--set", "flow_detail=0",
-        "--set", "termlog_verbosity=warn",
-        "--allow-hosts", allow_hosts_re,
-    ]
-    for r in rules:
-        args.extend(["--map-remote", r])
-    return args
-
-
-class NativeOfflineMitmProxy:
-    """Pure-Python air-gapped exploit HTTP asset server + mitmdump --emudhra wrapper for Native Win/Mac Temp Root."""
-
-    MIME_MAP = {
-        ".html": "text/html; charset=utf-8",
-        ".htm": "text/html; charset=utf-8",
-        ".js": "application/javascript; charset=utf-8",
-        ".mjs": "application/javascript; charset=utf-8",
-        ".wasm": "application/wasm",
-        ".json": "application/json; charset=utf-8",
-        ".css": "text/css; charset=utf-8",
-        ".png": "image/png",
-        ".webp": "image/webp",
-        ".svg": "image/svg+xml",
-        ".txt": "text/plain; charset=utf-8",
-    }
-
-    def __init__(self, web_dir, mitm_bin, conf_dir, proxy_port=8080, on_line=None, log_path=None):
-        self.web_dir = pathlib.Path(web_dir).resolve()
-        self.mitm_bin = str(mitm_bin)
-        self.conf_dir = pathlib.Path(conf_dir).resolve()
-        self.proxy_port = int(proxy_port)
-        self.on_line = on_line
-        self.log_path = pathlib.Path(log_path) if log_path else None
-        self.line_queue = queue.Queue()
-        self._lock = threading.Lock()
-        self._last_client_ip = None
-        self._stopped = False
-        self.http_server = None
-        self.http_thread = None
-        self.mitm_proc = None
-        self.mitm_thread = None
-        self.asset_port = 0
-
-    def _emit(self, msg):
-        if self.log_path:
-            try:
-                with self.log_path.open("a", encoding="utf-8") as f:
-                    f.write(msg + "\n")
-            except OSError:
-                pass
-        self.line_queue.put(msg)
-        if self.on_line:
-            try:
-                self.on_line(msg)
-            except Exception:
-                pass
-
-    def _record_client(self, raw_ip):
-        if not raw_ip:
-            return
-        cand = raw_ip.strip().removeprefix("::ffff:")
-        try:
-            ip_obj = ipaddress.ip_address(cand)
-        except ValueError:
-            return
-        if ip_obj.version != 4 or ip_obj.is_loopback or ip_obj.is_unspecified:
-            return
-        ip_s = str(ip_obj)
-        announce = False
-        with self._lock:
-            if self._last_client_ip != ip_s:
-                self._last_client_ip = ip_s
-                announce = True
-        if announce:
-            self._emit(f"[+] Portal connected: {ip_s}")
-
-    def _read_asset(self, rel_name):
-        if not rel_name or rel_name.startswith(("/", "\\")) or ".." in pathlib.PurePosixPath(rel_name).parts:
-            return None
-        try:
-            target = (self.web_dir / rel_name).resolve()
-            if self.web_dir not in target.parents and target != self.web_dir:
-                return None
-            if target.is_file():
-                return target.read_bytes()
-        except OSError:
-            pass
-        return None
-
-    def start(self, spawn_mitm=True):
-        owner = self
-
-        class _AssetHandler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-
-            def log_message(self, format, *args):
-                return
-
-            def _send(self, code, ctype=None, body=b"", head_only=False):
-                self.send_response(code)
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Connection", "close")
-                if code != 204:
-                    self.send_header("Content-Length", str(len(body)))
-                if ctype:
-                    self.send_header("Content-Type", ctype)
-                self.end_headers()
-                if not head_only and body:
-                    self.wfile.write(body)
-
-            def _handle(self, head_only=False):
-                hdr_ip = self.headers.get("X-QHen-Client")
-                if hdr_ip:
-                    owner._record_client(hdr_ip)
-                parsed = urllib.parse.urlsplit(self.path)
-                req_path = parsed.path or "/"
-                length = int(self.headers.get("Content-Length", "0") or "0")
-                body = self.rfile.read(min(length, 4 * 1024 * 1024)) if length > 0 else b""
-
-                if req_path == "/_report":
-                    qs = urllib.parse.parse_qs(parsed.query)
-                    tag = (qs.get("t", [""])[0] or "").strip()
-                    msg = (qs.get("m", [""])[0] or "").strip()
-                    btxt = body.decode("utf-8", errors="replace").strip()
-                    detail = f"{msg} ({btxt})" if (msg and btxt) else (msg or btxt)
-                    if tag and detail:
-                        owner._emit(f"[REPORT] {tag}: {detail}")
-                    elif tag:
-                        owner._emit(f"[REPORT] {tag}")
-                    elif detail:
-                        owner._emit(f"[REPORT] {detail}")
-                    self._send(204, head_only=True)
-                    return
-
-                if req_path in ("/_beacon", "/_hb"):
-                    self._send(204, head_only=True)
-                    return
-
-                if req_path == "/__client":
-                    owner._record_client(body.decode("utf-8", errors="replace"))
-                    self._send(204, head_only=True)
-                    return
-
-                if req_path == "/__req":
-                    line = body.decode("utf-8", errors="replace").strip()
-                    if line:
-                        owner._emit(f"[*] {line}")
-                    self._send(204, head_only=True)
-                    return
-
-                if req_path == "/__pup":
-                    owner._emit("[-] Blocked PUP in offline Temporary Root mode.")
-                    self._send(403, "text/plain; charset=utf-8", b"", head_only=head_only)
-                    return
-
-                if self.path.startswith("/__page/") or req_path == "/":
-                    label = self.path[len("/__page/"):] if self.path.startswith("/__page/") else self.path
-                    with owner._lock:
-                        cip = hdr_ip or owner._last_client_ip or "0.0.0.0"
-                    raw = owner._read_asset("index.html")
-                    if raw is not None:
-                        html = raw.decode("utf-8", errors="replace").replace("{{CLIENT}}", cip).encode("utf-8")
-                        self._send(200, "text/html; charset=utf-8", html, head_only=head_only)
-                        owner._emit(f"[+] Serving index.html for: {label}")
-                    else:
-                        self._send(404, "text/plain; charset=utf-8", b"not found\n", head_only=head_only)
-                        owner._emit(f"[-] Missing index.html for: {label}")
-                    return
-
-                rel = req_path.lstrip("/")
-                data = owner._read_asset(rel)
-                if data is None and rel == "favicon.ico":
-                    self._send(204, head_only=True)
-                elif data is None:
-                    self._send(404, "text/plain; charset=utf-8", b"not found\n", head_only=head_only)
-                    owner._emit(f"[-] Asset not found: {rel}")
-                else:
-                    ext = pathlib.Path(rel).suffix.lower()
-                    mime = owner.MIME_MAP.get(ext, "application/octet-stream")
-                    self._send(200, mime, data, head_only=head_only)
-
-            def do_GET(self):
-                self._handle(head_only=False)
-
-            def do_HEAD(self):
-                self._handle(head_only=True)
-
-            def do_POST(self):
-                self._handle(head_only=False)
-
-        self.http_server = ThreadingHTTPServer(("127.0.0.1", 0), _AssetHandler)
-        self.asset_port = self.http_server.server_address[1]
-        self.http_thread = threading.Thread(target=self.http_server.serve_forever, daemon=True)
-        self.http_thread.start()
-
-        self.conf_dir.mkdir(parents=True, exist_ok=True)
-        addon_path = self.conf_dir / "pup_watch.py"
-        addon_path.write_text(render_native_pup_watch_addon(self.asset_port, self.proxy_port), encoding="utf-8")
-
-        if spawn_mitm:
-            cmd = build_native_mitmdump_args(
-                self.mitm_bin, addon_path, self.conf_dir, self.asset_port, self.proxy_port
-            )
-            env = os.environ.copy()
-            env["QHEN_OFFLINE"] = "1"
-            self.mitm_proc = subprocess.Popen(
-                cmd,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-                bufsize=1,
-            )
-
-            def _read_mitm():
-                try:
-                    assert self.mitm_proc.stdout is not None
-                    for line in self.mitm_proc.stdout:
-                        s = line.rstrip("\r\n")
-                        if s:
-                            self._emit(s)
-                except OSError:
-                    pass
-                finally:
-                    self.line_queue.put(None)
-
-            self.mitm_thread = threading.Thread(target=_read_mitm, daemon=True)
-            self.mitm_thread.start()
-            lan_ip = detect_lan_ipv4()
-            self._emit(f"[+] Air-gapped offline proxy listening on 0.0.0.0:{self.proxy_port} (asset server 127.0.0.1:{self.asset_port})")
-            self._emit(f"Configure HTTP proxy on Portal: {lan_ip}:{self.proxy_port}")
-
-    def poll(self):
-        if self.mitm_proc is not None:
-            return self.mitm_proc.poll()
-        return 0 if self._stopped else None
-
-    def stop(self):
-        self._stopped = True
-        proc = self.mitm_proc
-        self.mitm_proc = None
-        if proc and proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=3)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-        srv = self.http_server
-        self.http_server = None
-        if srv:
-            try:
-                srv.shutdown()
-                srv.server_close()
-            except Exception:
-                pass
-        self.line_queue.put(None)
-
-
-def render_win_hotspot_start_ps(result_win_path, wsl_ip="", nat_mode=False, port=8080, is_wsl2=False):
-    """Render PowerShell script that starts Windows Mobile Hotspot and enforces Forwarding=Disabled air-gap."""
-    port_i = int(port)
-    res_esc = str(result_win_path).replace("'", "''")
-    extra_rules = []
-    if is_wsl2:
-        extra_rules.append(
-            f"if (Get-Command New-NetFirewallHyperVRule -ErrorAction SilentlyContinue) {{ "
-            f"Remove-NetFirewallHyperVRule -Name 'PortALL-QHEN-{port_i}' -ErrorAction SilentlyContinue; "
-            f"New-NetFirewallHyperVRule -Name 'PortALL-QHEN-{port_i}' -DisplayName 'PortALL Q-HEN Proxy ({port_i})' "
-            f"-VMCreatorId '{{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}}' -Direction Inbound -Protocol TCP "
-            f"-LocalPorts {port_i} -RemoteAddresses LocalSubnet -Action Allow | Out-Null }}"
-        )
-        if nat_mode and wsl_ip and re.match(r"^\d+\.\d+\.\d+\.\d+$", wsl_ip):
-            extra_rules.append(
-                f"netsh interface portproxy delete v4tov4 listenport={port_i} listenaddress=0.0.0.0 2>$null | Out-Null"
-            )
-            extra_rules.append(
-                f"netsh interface portproxy add v4tov4 listenport={port_i} listenaddress=0.0.0.0 connectport={port_i} connectaddress={wsl_ip} | Out-Null"
-            )
-    extra_block = "\n".join(extra_rules)
-    return f"""$ErrorActionPreference = 'Stop'
-$outPath = '{res_esc}'
-function Write-Result($obj) {{
-    $json = $obj | ConvertTo-Json -Compress
-    [System.IO.File]::WriteAllText($outPath, $json, [System.Text.UTF8Encoding]::new($false))
-}}
-try {{
-    Add-Type -AssemblyName System.Runtime.WindowsRuntime
-    $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }})[0]
-    function Await($op, $t) {{
-        $m = $asTask.MakeGenericMethod($t)
-        $task = $m.Invoke($null, @($op))
-        $task.Wait(-1) | Out-Null
-        $task.Result
-    }}
-    [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime] | Out-Null
-    [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager, Windows.Networking.NetworkOperators, ContentType=WindowsRuntime] | Out-Null
-
-    $profiles = [Windows.Networking.Connectivity.NetworkInformation]::GetConnectionProfiles()
-    $prof = $profiles | Where-Object {{ $_.GetNetworkConnectivityLevel() -ne 'None' -and $_.ProfileName -notmatch 'Tailscale|ZeroTier|WireGuard|VPN|WSL|vEthernet' }} | Select-Object -First 1
-    if (-not $prof) {{ $prof = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile() }}
-    if (-not $prof) {{ $prof = $profiles | Where-Object {{ $_.GetNetworkConnectivityLevel() -ne 'None' }} | Select-Object -First 1 }}
-    if (-not $prof) {{ throw 'No active Windows network adapter found to initialize Mobile Hotspot. Connect your PC to Wi-Fi or Ethernet first.' }}
-
-    $tm = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($prof)
-    $cfg = $tm.GetCurrentAccessPointConfiguration()
-    $ssid = [string]$cfg.Ssid
-    if ($tm.TetheringOperationalState -ne 1) {{
-        $res = Await ($tm.StartTetheringAsync()) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult])
-        if ($res.Status -ne 0) {{ throw ("Windows Mobile Hotspot failed to start (status: " + $res.Status + "). Make sure Wi-Fi is turned on.") }}
-    }}
-
-    $ap = $null
-    for ($i = 0; $i -lt 16; $i++) {{
-        $ap = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {{ $_.IPAddress -like '192.168.137.*' }} | Select-Object -First 1
-        if ($ap) {{ break }}
-        Start-Sleep -Milliseconds 500
-    }}
-    if (-not $ap) {{
-        Await ($tm.StopTetheringAsync()) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult]) | Out-Null
-        throw 'Windows Mobile Hotspot started, but no 192.168.137.x adapter appeared.'
-    }}
-
-    # Hard air-gap: wait for Windows ICS to finish initializing, then disable IPv4 & IPv6 forwarding
-    # and re-verify after a settle window so ICS cannot silently flip Forwarding back to Enabled.
-    Start-Sleep -Seconds 4
-    $fwd4 = ''
-    $fwd6 = ''
-    for ($try = 0; $try -lt 3; $try++) {{
-        Set-NetIPInterface -InterfaceIndex $ap.InterfaceIndex -AddressFamily IPv4 -Forwarding Disabled
-        Set-NetIPInterface -InterfaceIndex $ap.InterfaceIndex -AddressFamily IPv6 -Forwarding Disabled -ErrorAction SilentlyContinue
-        Start-Sleep -Seconds 3
-        $fwd4 = [string](Get-NetIPInterface -InterfaceIndex $ap.InterfaceIndex -AddressFamily IPv4).Forwarding
-        $fwd6Obj = Get-NetIPInterface -InterfaceIndex $ap.InterfaceIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue
-        $fwd6 = if ($fwd6Obj) {{ [string]$fwd6Obj.Forwarding }} else {{ 'Disabled' }}
-        if ($fwd4 -eq 'Disabled' -and $fwd6 -eq 'Disabled') {{ break }}
-    }}
-    if ($fwd4 -ne 'Disabled' -or $fwd6 -ne 'Disabled') {{
-        Await ($tm.StopTetheringAsync()) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult]) | Out-Null
-        throw ("Air-gap check failed: Windows ICS kept Forwarding enabled (IPv4=" + $fwd4 + ", IPv6=" + $fwd6 + "). Hotspot stopped for safety.")
-    }}
-    $fwd = $fwd4
-
-    Remove-NetFirewallRule -DisplayName 'PortALL Q-HEN Proxy ({port_i})' -ErrorAction SilentlyContinue
-    New-NetFirewallRule -DisplayName 'PortALL Q-HEN Proxy ({port_i})' -Direction Inbound -Protocol TCP -LocalPort {port_i} -RemoteAddress LocalSubnet -Action Allow | Out-Null
-{extra_block}
-    Write-Result @{{ ok = $true; ssid = $ssid; ap_ip = [string]$ap.IPAddress; if_index = [int]$ap.InterfaceIndex; forwarding = $fwd }}
-}} catch {{
-    Write-Result @{{ ok = $false; error = [string]$_.Exception.Message }}
-    exit 1
-}}
-"""
-
-
-def render_win_hotspot_stop_ps(if_index=None):
-    """Render PowerShell script that restores Forwarding=Enabled and stops Windows Mobile Hotspot."""
-    idx_line = (
-        f"Set-NetIPInterface -InterfaceIndex {int(if_index)} -AddressFamily IPv4 -Forwarding Enabled -ErrorAction SilentlyContinue"
-        if if_index is not None
-        else "$ap = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -like '192.168.137.*' } | Select-Object -First 1; if ($ap) { Set-NetIPInterface -InterfaceIndex $ap.InterfaceIndex -AddressFamily IPv4 -Forwarding Enabled -ErrorAction SilentlyContinue }"
-    )
-    return f"""$ErrorActionPreference = 'SilentlyContinue'
-{idx_line}
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }})[0]
-function Await($op, $t) {{
-    $m = $asTask.MakeGenericMethod($t)
-    $task = $m.Invoke($null, @($op))
-    $task.Wait(-1) | Out-Null
-    $task.Result
-}}
-[Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime] | Out-Null
-[Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager, Windows.Networking.NetworkOperators, ContentType=WindowsRuntime] | Out-Null
-$profiles = [Windows.Networking.Connectivity.NetworkInformation]::GetConnectionProfiles()
-$prof = $profiles | Where-Object {{ $_.GetNetworkConnectivityLevel() -ne 'None' -and $_.ProfileName -notmatch 'Tailscale|ZeroTier|WireGuard|VPN|WSL|vEthernet' }} | Select-Object -First 1
-if (-not $prof) {{ $prof = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile() }}
-if (-not $prof) {{ $prof = $profiles | Where-Object {{ $_.GetNetworkConnectivityLevel() -ne 'None' }} | Select-Object -First 1 }}
-if ($prof) {{
-    $tm = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($prof)
-    if ($tm.TetheringOperationalState -eq 1) {{
-        Await ($tm.StopTetheringAsync()) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult]) | Out-Null
-    }}
-}}
-"""
-
-
-class WindowsOfflineHotspot:
-    """Starts/stops Windows 10/11 Mobile Hotspot with verified Forwarding=Disabled kernel air-gap."""
-
-    def __init__(self, work_dir, platform_mode=None):
-        self.work_dir = pathlib.Path(work_dir)
-        self.pmode = platform_mode or detect_platform_mode()
-        self.active = False
-        self.ap_ip = ""
-        self.ssid = ""
-        self.if_index = None
-        self._watchdog_stop = threading.Event()
-        self._watchdog_thread = None
-
-    def check_forwarding_disabled(self):
-        """Read-only check (no UAC) confirming IPv4 & IPv6 Forwarding remain Disabled on the hotspot adapter."""
-        if self.if_index is None:
-            return True, "no_index"
-        ps = find_powershell_exe()
-        if not ps:
-            return True, "no_ps"
-        cmd = (
-            f"$ifs = Get-NetIPInterface -InterfaceIndex {int(self.if_index)} -ErrorAction SilentlyContinue; "
-            "if (-not $ifs) { 'GONE' } else { ($ifs | ForEach-Object { $_.AddressFamily.ToString() + '=' + $_.Forwarding.ToString() }) -join ',' }"
-        )
-        try:
-            res = subprocess.run([ps, "-NoProfile", "-Command", cmd], capture_output=True, text=True, errors="replace", timeout=4)
-            out = (res.stdout or "").strip()
-            if not out or out == "GONE":
-                return True, out
-            if "Enabled" in out:
-                return False, out
-            return True, out
-        except Exception:
-            return True, "err"
-
-    def start_watchdog(self, on_breach):
-        """Monitor Forwarding state every 2.5s while hotspot is active; invoke on_breach if Windows flips it to Enabled."""
-        self._watchdog_stop.clear()
-
-        def _loop():
-            while not self._watchdog_stop.wait(2.5):
-                if not self.active:
-                    break
-                ok, detail = self.check_forwarding_disabled()
-                if not ok:
-                    try:
-                        on_breach(detail)
-                    except Exception:
-                        pass
-                    break
-
-        self._watchdog_thread = threading.Thread(target=_loop, daemon=True)
-        self._watchdog_thread.start()
-
-    def _run_elevated_ps1(self, ps1_path, timeout=60):
-        ps = find_powershell_exe()
-        if not ps:
-            raise RuntimeError("powershell.exe not found; cannot control Windows Mobile Hotspot.")
-        win_ps1 = to_windows_path(ps1_path) if (self.pmode == "wsl2" or sys.platform in ("cygwin", "msys")) else str(ps1_path)
-        win_ps1_esc = win_ps1.replace("'", "''")
-        wrapper = (
-            "$isAdm = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent())"
-            ".IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); "
-            f"if ($isAdm) {{ & '{win_ps1_esc}' }} "
-            f"else {{ Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{win_ps1_esc}' }}"
-        )
-        return subprocess.run([ps, "-NoProfile", "-Command", wrapper], capture_output=True, text=True, errors="replace", timeout=timeout)
-
-    def start(self, wsl_ip="", nat_mode=False, port=8080):
-        self.work_dir.mkdir(parents=True, exist_ok=True)
-        ps1_path = self.work_dir / "portall_win_hotspot_start.ps1"
-        res_path = self.work_dir / "portall_win_hotspot_result.json"
-        res_path.unlink(missing_ok=True)
-        res_win = to_windows_path(res_path) if (self.pmode == "wsl2" or sys.platform in ("cygwin", "msys")) else str(res_path)
-        ps1_path.write_text(
-            render_win_hotspot_start_ps(
-                res_win,
-                wsl_ip=wsl_ip,
-                nat_mode=nat_mode,
-                port=port,
-                is_wsl2=(self.pmode == "wsl2"),
-            ),
-            encoding="utf-8",
-        )
-        try:
-            proc = self._run_elevated_ps1(ps1_path, timeout=60)
-            if not res_path.is_file():
-                err = (proc.stderr or proc.stdout or "").strip()
-                raise RuntimeError(
-                    f"Windows Offline Hotspot setup was cancelled or did not finish ({err or 'UAC cancelled'}). "
-                    "Accept the Windows Admin prompt (or switch to LAN HTTP Proxy mode)."
-                )
-            data = json.loads(res_path.read_text(encoding="utf-8"))
-            if not data.get("ok"):
-                raise RuntimeError(data.get("error") or "Windows Offline Hotspot failed to start.")
-            if str(data.get("forwarding", "")).lower() != "disabled":
-                self.if_index = data.get("if_index")
-                self.stop()
-                raise RuntimeError("Air-gap verification failed: Windows Hotspot Forwarding was not Disabled.")
-            self.active = True
-            self.ap_ip = str(data.get("ap_ip") or "192.168.137.1")
-            self.ssid = str(data.get("ssid") or "Windows Mobile Hotspot")
-            self.if_index = data.get("if_index")
-            return {"ap_ip": self.ap_ip, "ssid": self.ssid, "if_index": self.if_index, "forwarding": "Disabled"}
-        finally:
-            ps1_path.unlink(missing_ok=True)
-            res_path.unlink(missing_ok=True)
-
-    def stop(self):
-        self._watchdog_stop.set()
-        if not self.active and self.if_index is None:
-            return
-        ps1_path = self.work_dir / "portall_win_hotspot_stop.ps1"
-        try:
-            self.work_dir.mkdir(parents=True, exist_ok=True)
-            ps1_path.write_text(render_win_hotspot_stop_ps(if_index=self.if_index), encoding="utf-8")
-            self._run_elevated_ps1(ps1_path, timeout=30)
-        except Exception:
-            pass
-        finally:
-            ps1_path.unlink(missing_ok=True)
-            self.active = False
-            self.if_index = None
 
 
 def has_host_bin(name):
@@ -2264,7 +1061,7 @@ def check_preflight():
 
     disk_gb = round(shutil.disk_usage(WORK_DIR if WORK_DIR.exists() else HOME).free / (1024 ** 3), 1)
     zip_ok = DECRYPTED_ZIP.is_file() and zipfile.is_zipfile(DECRYPTED_ZIP)
-    mitmproxy_ok = check_mitmproxy_emudhra(platform_mode=pmode)
+    mitmproxy_ok = check_mitmproxy_emudhra() if is_linux_env else False
     e2fsprogs_ok = (has_host_bin("resize2fs") and has_host_bin("e2fsck") and has_host_bin("debugfs")) if is_linux_env else False
     adb_bin = resolve_adb_bin(prefer_windows=False, platform_mode=pmode)
     fb_bin = resolve_fastboot_bin(prefer_windows=(pmode == "wsl2"), platform_mode=pmode)
@@ -2272,22 +1069,13 @@ def check_preflight():
     win_fb_bin = resolve_fastboot_bin(prefer_windows=True, platform_mode="wsl2") if pmode == "wsl2" else None
     win_adb_ok = bool(win_adb_bin and is_windows_exe(win_adb_bin))
     win_fb_ok = bool(win_fb_bin and is_windows_exe(win_fb_bin))
-    win_net = check_windows_proxy_network(platform_mode=pmode)
-    ui_meta = load_ui_meta()
-    ui_mode = ui_meta.get("ui_mode", "simple")
-    if ui_mode not in ("simple", "advanced"):
-        ui_mode = "simple"
 
     return {
         "platform_mode": pmode,
         "native_supported_modes": list(NATIVE_WIN_MAC_MODES),
-        "wsl_firewall_cmd": win_net["fix_cmd"] if win_net["applicable"] else "",
+        "wsl_firewall_cmd": WSL_FIREWALL_CMD if pmode == "wsl2" else "",
         "wsl_mirrored_cmd": WSL_MIRRORED_CMD if pmode == "wsl2" else "",
-        "wsl_nat_mode": win_net["nat_mode"] if pmode == "wsl2" else False,
-        "win_net": win_net,
-        "desktop_shortcut_supported": pmode in ("windows", "wsl2"),
-        "downloads_dir": str(detect_downloads_dir(platform_mode=pmode)),
-        "ui_mode": ui_mode,
+        "wsl_nat_mode": detect_wsl_nat_mode() if pmode == "wsl2" else False,
         "work_dir": str(WORK_DIR),
         "apk_dir": str(APK_DIR),
         "qhen_dir": QHEN_DIR.is_dir(),
@@ -2321,7 +1109,7 @@ def check_preflight():
         "portal_usable_mb": PORTAL_USABLE_MB,
         "install_expansion": INSTALL_EXPANSION,
         "qremotelan": qremotelan_status(),
-        "ui_meta": ui_meta,
+        "ui_meta": load_ui_meta(),
     }
 
 
@@ -2345,7 +1133,7 @@ def apply_offline_patch_to_qhen(qhen_dir):
             '    }'
         )
         if old_ap not in ap:
-            raise RuntimeError("Upstream ap.rs changed: offline DNS block not found.")
+            raise RuntimeError("Upstream ap.rs changed — offline DNS block not found.")
         ap = ap.replace(old_ap, new_ap, 1)
         ap_changed = True
 
@@ -2442,7 +1230,7 @@ def apply_offline_patch_to_qhen(qhen_dir):
             '}'
         )
         if old_fw not in ap:
-            raise RuntimeError("Upstream ap.rs changed: build_firewall_rules block not found.")
+            raise RuntimeError("Upstream ap.rs changed — build_firewall_rules block not found.")
         ap = ap.replace(old_fw, new_fw, 1)
         ap_changed = True
 
@@ -2465,7 +1253,7 @@ def apply_offline_patch_to_qhen(qhen_dir):
             '        }'
         )
         if old_cfg not in ap:
-            raise RuntimeError("Upstream ap.rs changed: configure_firewall block not found.")
+            raise RuntimeError("Upstream ap.rs changed — configure_firewall block not found.")
         ap = ap.replace(old_cfg, new_cfg, 1)
         ap_changed = True
 
@@ -2555,7 +1343,7 @@ def apply_offline_patch_to_qhen(qhen_dir):
         ]
         for old, new in replacements:
             if old not in mitm:
-                raise RuntimeError(f"Upstream mitm.rs changed: expected block not found: {old[:40]}")
+                raise RuntimeError(f"Upstream mitm.rs changed — expected block not found: {old[:40]}")
             mitm = mitm.replace(old, new, 1)
         mitm_changed = True
 
@@ -2576,7 +1364,7 @@ def apply_offline_patch_to_qhen(qhen_dir):
             '        self.seen_passthrough.discard(data.server.id)'
         )
         if old_disc not in mitm:
-            raise RuntimeError("Upstream mitm.rs changed: server_disconnected block not found.")
+            raise RuntimeError("Upstream mitm.rs changed — server_disconnected block not found.")
         mitm = mitm.replace(old_disc, new_disc, 1)
         mitm_changed = True
 
@@ -2704,8 +1492,6 @@ class WizardEngine:
         self.play_protect_event = threading.Event()
         self.unlock_approved = False
         self.qserve_proc = None
-        self.native_proxy = None
-        self.win_hotspot = None
         self._qserve_used_sudo = False
         self.qserve_drain_thread = None
         self.prep_proc = None
@@ -2861,22 +1647,6 @@ class WizardEngine:
             }
 
     def stop_qserve(self):
-        nproxy = self.native_proxy
-        self.native_proxy = None
-        if nproxy is not None:
-            self.log("Stopping native offline proxy...", "warn")
-            try:
-                nproxy.stop()
-            except Exception:
-                pass
-        whs = self.win_hotspot
-        self.win_hotspot = None
-        if whs is not None:
-            self.log("Restoring Windows Mobile Hotspot Forwarding and stopping hotspot...", "warn")
-            try:
-                whs.stop()
-            except Exception:
-                pass
         proc = self.qserve_proc
         used_sudo = self._qserve_used_sudo
         if proc and proc.poll() is None:
@@ -3082,7 +1852,7 @@ class WizardEngine:
                     if len(last_lines) > 6:
                         last_lines = last_lines[-6:]
                     if label:
-                        self.set_prep(True, f"{label}: {line[:80]}", "info")
+                        self.set_prep(True, f"{label} — {line[:80]}", "info")
             rc = proc.wait()
             if self.prep_cancel_event.is_set():
                 raise PrepCancelled()
@@ -3346,56 +2116,6 @@ class WizardEngine:
         finally:
             zip_dest.unlink(missing_ok=True)
 
-    def _install_native_mitmproxy(self, pmode, url=None):
-        if url:
-            dl_url = url
-        elif pmode == "windows":
-            dl_url = MITMPROXY_URLS["windows"]
-        elif pmode == "macos":
-            arch = (platform.machine() or "").lower()
-            dl_url = MITMPROXY_URLS["macos_arm64"] if ("arm" in arch or "aarch64" in arch) else MITMPROXY_URLS["macos_x86_64"]
-        else:
-            dl_url = MITMPROXY_URLS["linux"]
-        ext = ".zip" if dl_url.endswith(".zip") else ".tar.gz"
-        arch_dest = WORK_DIR / f"mitmproxy-{MITMPROXY_VERSION}-{pmode}{ext}"
-        try:
-            self._download_file(
-                dl_url,
-                arch_dest,
-                label=f"mitmproxy {MITMPROXY_VERSION} ({pmode})",
-                check_prep_cancel=True,
-                min_bytes=100_000 if url is None else 100,
-            )
-            self.set_prep(True, f"Extracting mitmproxy {MITMPROXY_VERSION}...", "info")
-            extract_archive_safe(
-                arch_dest,
-                MITMPROXY_DIR,
-                strip_top_dir=False,
-                exec_names=("mitmdump", "mitmproxy", "mitmweb", "mitmdump.exe"),
-            )
-        finally:
-            arch_dest.unlink(missing_ok=True)
-
-    def _install_exploit_zip(self, url=None):
-        dl_url = url or EXPLOIT_ZIP_URL
-        exploit_dir = QHEN_DIR / "psportal-6.0.0-root"
-        zip_dest = WORK_DIR / "psportal-6.0.0-root.zip"
-        try:
-            self._download_file(
-                dl_url,
-                zip_dest,
-                label="milh0usec/psportal-6.0.0-root",
-                check_prep_cancel=True,
-                min_bytes=10_000 if url is None else 100,
-            )
-            self.set_prep(True, "Extracting browser exploit files (psportal-6.0.0-root)...", "info")
-            QHEN_DIR.mkdir(parents=True, exist_ok=True)
-            if exploit_dir.exists():
-                shutil.rmtree(exploit_dir, ignore_errors=True)
-            extract_archive_safe(zip_dest, exploit_dir, strip_top_dir=True)
-        finally:
-            zip_dest.unlink(missing_ok=True)
-
     def start_first_time_setup_async(self):
         pmode = detect_platform_mode()
         with self.lock:
@@ -3405,7 +2125,7 @@ class WizardEngine:
             self.prep_busy = True
             self.prep_tone = "info"
             if pmode in ("windows", "macos"):
-                self.prep_msg = f"Starting first-time {pmode.capitalize()} setup (Platform-Tools, mitmproxy, Temporary Root exploit)..."
+                self.prep_msg = f"Starting first-time {pmode.capitalize()} Platform-Tools setup..."
             elif pmode == "wsl2":
                 self.prep_msg = "Starting first-time WSL2 setup (Linux + Windows USB Platform-Tools)..."
             else:
@@ -3422,16 +2142,9 @@ class WizardEngine:
                         self._install_platform_tools(pmode, PLATFORM_TOOLS_DIR)
                     if not (resolve_adb_bin(platform_mode=pmode) and resolve_fastboot_bin(platform_mode=pmode)):
                         raise RuntimeError("Platform-Tools extracted, but adb or fastboot was not found.")
-                    if not check_mitmproxy_emudhra(platform_mode=pmode):
-                        self._install_native_mitmproxy(pmode)
-                    if not check_mitmproxy_emudhra(platform_mode=pmode):
-                        raise RuntimeError(f"mitmproxy {MITMPROXY_VERSION} extracted, but mitmdump --emudhra was not detected.")
-                    exploit_dir = QHEN_DIR / "psportal-6.0.0-root"
-                    if not (exploit_dir / "tools/build_and_flash.py").is_file():
-                        self._install_exploit_zip()
                     self.set_prep(
                         False,
-                        f"First-time {pmode.capitalize()} setup complete! Temporary Root and USB tools (Install Apps, Play Protect, Extra Storage) are ready.",
+                        f"First-time {pmode.capitalize()} setup complete! Native USB tools (Install Apps, Play Protect, Extra Storage) are ready.",
                         "ok",
                     )
                     return
@@ -3795,7 +2508,7 @@ class WizardEngine:
                         cwd=QREMOTELAN_DIR,
                         label="Creating qRemoteLan Python environment (.venv)",
                     )
-                pip_bin = QREMOTELAN_DIR / (".venv/Scripts/pip.exe" if sys.platform == "win32" else ".venv/bin/pip")
+                pip_bin = QREMOTELAN_DIR / ".venv/bin/pip"
                 self._run_prep_cmd(
                     [str(pip_bin), "install", "-r", str(req_file)],
                     cwd=QREMOTELAN_DIR,
@@ -4030,7 +2743,7 @@ class WizardEngine:
         remote_sz = out.strip().splitlines()[-1].strip() if (rc == 0 and out.strip()) else ""
         if remote_sz.isdigit() and int(remote_sz) != expected:
             self.log(
-                f"Detected truncated adb push for {local_path.name} ({remote_sz} vs {expected} bytes). Retrying in safe chunks...",
+                f"Detected truncated adb push for {local_path.name} ({remote_sz} vs {expected} bytes) — retrying in safe chunks...",
                 "warn",
             )
             self._adb_push_chunked(local_path, remote_path, chunk_size=min(ADB_PUSH_CHUNK_BYTES, max(1024 * 1024, expected // 2)))
@@ -4057,23 +2770,23 @@ class WizardEngine:
             "sys.path.insert(0, 'psportal-6.0.0-root/tools')\n"
             "import build_and_flash as bf\n"
             "params = inspect.signature(bf.stage_fw73_variant).parameters\n"
-            "key = (pathlib.Path.home() / '.android/adbkey.pub').read_text(encoding='utf-8').strip()\n"
+            "key = (pathlib.Path.home() / '.android/adbkey.pub').read_text().strip()\n"
             "if 'adb_root' in params:\n"
             "    d = bf.stage_fw73_variant(with_apk=False, adb_root=True)\n"
             "    p = d / 'root_adb_payload.js'\n"
-            "    ptxt = p.read_text(encoding='utf-8')\n"
+            "    ptxt = p.read_text()\n"
             "    if '__ADB_PUB_KEY__' in ptxt:\n"
-            "        p.write_text(ptxt.replace('__ADB_PUB_KEY__', key, 1), encoding='utf-8')\n"
+            "        p.write_text(ptxt.replace('__ADB_PUB_KEY__', key, 1))\n"
             "    print('Staged exploit natively (adb_root=True) in', d)\n"
             "else:\n"
             "    d = bf.stage_fw73_variant(with_apk=False)\n"
             "    p = d / 'root_adb_payload.js'\n"
-            "    p.write_text(p.read_text(encoding='utf-8').replace('__ADB_PUB_KEY__', key, 1), encoding='utf-8')\n"
+            "    p.write_text(p.read_text().replace('__ADB_PUB_KEY__', key, 1))\n"
             "    r = d / 'root_adb.js'\n"
             "    cmd = 'F=/dev/__properties__/u:object_r:build_prop:s0; "
             "O=$(grep -abom1 ro.debuggable $F); "
             "[ $O ] && printf 1 | dd of=$F bs=1 seek=$((${O%%:*}-92)) conv=notrunc'\n"
-            "    r.write_text(r.read_text(encoding='utf-8').replace('\"#!/system/bin/sh\",', f'\"#!/system/bin/sh\", \"{cmd}\",', 1), encoding='utf-8')\n"
+            "    r.write_text(r.read_text().replace('\"#!/system/bin/sh\",', f'\"#!/system/bin/sh\", \"{cmd}\",', 1))\n"
             "    print('Staged exploit (legacy fallback) in', d)\n"
         )
         self.log("Staging browser exploit (psportal-6.0.0-root)...", "info")
@@ -4100,155 +2813,8 @@ class WizardEngine:
             except OSError:
                 pass
 
-    def _run_native_proxy_and_jailbreak(self, use_win_hotspot=False):
-        pmode = detect_platform_mode()
-        mitm_bin = resolve_mitmdump_bin(platform_mode=pmode)
-        if not mitm_bin or not check_mitmproxy_emudhra(platform_mode=pmode):
-            raise RuntimeError(
-                f"mitmdump with --emudhra (mitmproxy {MITMPROXY_VERSION}+) is not installed. Run '1. First-Time Setup' first."
-            )
-        web_dir = QHEN_DIR / "psportal-6.0.0-root/build/www_fw73"
-        if not (web_dir / "index.html").is_file():
-            raise RuntimeError("Exploit web files not staged yet. Run '1. First-Time Setup' first.")
-
-        self.set_milestone("ap", "active")
-        hs_info = None
-        if use_win_hotspot and pmode == "windows":
-            self.set_banner(
-                "info",
-                "Starting Air-Gapped Windows Hotspot (Accept Admin UAC Prompt)",
-                "Starting Windows Mobile Hotspot with Forwarding=Disabled (100% offline air-gap, no router needed)...",
-            )
-            self.log("Starting air-gapped Windows Mobile Hotspot (Forwarding=Disabled)...", "info")
-            self.win_hotspot = WindowsOfflineHotspot(WORK_DIR, platform_mode="windows")
-            hs_info = self.win_hotspot.start(port=8080)
-            self.win_hotspot.start_watchdog(self._on_win_hotspot_airgap_breach)
-            self.log(
-                f"Windows air-gapped hotspot ready: SSID='{hs_info['ssid']}' IP={hs_info['ap_ip']} (Forwarding={hs_info['forwarding']}).",
-                "ok",
-            )
-        else:
-            self.set_banner(
-                "info",
-                "Starting Native Air-Gapped LAN Proxy (Port 8080)",
-                "Starting PortALL's built-in offline proxy on port 8080 (blocks all Sony/internet traffic while serving the Temporary Root page over your LAN).",
-            )
-        with self.lock:
-            self.status = "waiting_portal"
-            self.use_proxy = True
-
-        log_path = WORK_DIR / "native_proxy.log"
-        log_path.write_text("", encoding="utf-8")
-        self.native_proxy = NativeOfflineMitmProxy(
-            web_dir=web_dir,
-            mitm_bin=mitm_bin,
-            conf_dir=WORK_DIR / "native-mitm-conf",
-            proxy_port=8080,
-            log_path=log_path,
-        )
-        self.log(f"Starting native air-gapped offline proxy ({pathlib.Path(mitm_bin).name} --emudhra; QHEN_OFFLINE=1)...", "info")
-        self.native_proxy.start(spawn_mitm=True)
-
-        index_seen_at = None
-        warned_stall = False
-        shell_ok = False
-        stage2_missed = False
-        port_missed = False
-        while True:
-            if self.cancel_event.is_set():
-                raise UserCancelled()
-            if index_seen_at and not warned_stall and (time.time() - index_seen_at) > 60:
-                warned_stall = True
-                self.log("No SHELL_OK after 60s. If the Portal browser froze, hold Power to reboot the Portal and retry Sign In Manually.", "warn")
-            try:
-                line = self.native_proxy.line_queue.get(timeout=0.25)
-            except queue.Empty:
-                if self.native_proxy.poll() is not None:
-                    break
-                continue
-            if line is None:
-                break
-            self.log(line, "live")
-            m_proxy = re.search(r"Configure HTTP proxy on Portal:\s*(\S+)", line)
-            if m_proxy:
-                addr = f"{hs_info['ap_ip']}:8080" if hs_info else m_proxy.group(1)
-                wifi = (
-                    {"connected_wifi": True, "ssid": hs_info["ssid"], "security": "WPA2-PSK", "is_win_hotspot": True}
-                    if hs_info
-                    else detect_active_wifi_info(platform_mode=pmode)
-                )
-                with self.lock:
-                    self.proxy_addr = addr
-                    self.wifi_info = wifi
-                self.set_milestone("ap", "done")
-                self.set_milestone("portal", "active")
-                title_txt = (
-                    f"Action on Portal: Join Air-Gapped Hotspot '{hs_info['ssid']}' (Proxy {addr})"
-                    if hs_info
-                    else f"Action on Portal: Connect Using HTTP Proxy {addr}"
-                )
-                self.set_banner(
-                    "info",
-                    title_txt,
-                    "Enter the exact Wi-Fi & Proxy values shown in the card below under 'Set Up Manually' (at the bottom of your Portal's Wi-Fi list), then open PS icon -> Sign In Manually and tap 'Jailbreak' ONCE.",
-                )
-            m = re.search(r"Portal connected:\s*(\d+\.\d+\.\d+\.\d+)", line)
-            if m:
-                with self.lock:
-                    self.portal_ip = m.group(1)
-                self.set_milestone("portal", "done")
-                self.set_milestone("exploit", "active")
-            if "Serving index.html" in line and index_seen_at is None:
-                index_seen_at = time.time()
-                self.set_banner(
-                    "info",
-                    "Jailbreak Page Loaded (~30–60 sec)",
-                    "Tap the 'Jailbreak' button ONCE on your Portal screen. What you should see: status lines run briefly, then the screen switches to 'Connected to PortALL' once SHELL_OK fires.",
-                )
-            if "raw.root.markers:" in line and "s2=1" in line:
-                stage2_missed = True
-            if "raw.root.poll:" in line and "port=1" in line:
-                port_missed = True
-            if "SHELL_OK" in line:
-                if stage2_missed or port_missed:
-                    raise RuntimeError(
-                        "Browser exploit succeeded, but kernel stage-2 root missed on this boot "
-                        "(s2=1 / port=1, which happens on roughly 1 in 3 boots). Hold Power to reboot the Portal, then try again."
-                    )
-                shell_ok = True
-                self._lock_portal_index_on_disk()
-                self.set_milestone("exploit", "done")
-                with self.lock:
-                    self.status = "running"
-                break
-
-        if self.cancel_event.is_set():
-            raise UserCancelled()
-        if not shell_ok:
-            raise RuntimeError("Native offline proxy stopped before SHELL_OK was received.")
-
-    def _on_win_hotspot_airgap_breach(self, detail):
-        self.log(f"AIR-GAP ALERT: Windows re-enabled Hotspot Forwarding ({detail})! Stopping hotspot immediately for safety.", "error")
-        self.cancel_event.set()
-        self.stop_qserve()
-        with self.lock:
-            self.status = "error"
-            if self.started_at and self.ended_at is None:
-                self.ended_at = time.time()
-            self.banner = {
-                "tone": "danger",
-                "title": "Hotspot Stopped for Safety (Windows Re-Enabled Forwarding)",
-                "message": f"Windows flipped Hotspot Forwarding back to Enabled ({detail}). PortALL immediately shut down the hotspot to keep your Portal offline. Use an offline router (LAN HTTP Proxy) or Linux Live USB instead.",
-            }
-
     def run_offline_ap_and_jailbreak(self, use_proxy=False):
-        pmode = detect_platform_mode()
-        if pmode == "windows":
-            return self._run_native_proxy_and_jailbreak(use_win_hotspot=(not use_proxy))
-        if pmode == "macos":
-            return self._run_native_proxy_and_jailbreak(use_win_hotspot=False)
-        use_wsl_hotspot = (pmode == "wsl2" and not use_proxy)
-        if not use_proxy and not use_wsl_hotspot and self.no_sudo:
+        if not use_proxy and self.no_sudo:
             raise RuntimeError("Started with --no-sudo (UI preview only). Restart without --no-sudo to host the Wi-Fi AP, or enable LAN HTTP Proxy mode.")
         qserve_bin = resolve_qhen_bin("qhen_serve")
         if not qserve_bin:
@@ -4259,28 +2825,7 @@ class WizardEngine:
             )
 
         self.set_milestone("ap", "active")
-        hs_info = None
-        if use_wsl_hotspot:
-            self.set_banner(
-                "info",
-                "Starting Air-Gapped Windows Hotspot for WSL2",
-                "Starting Windows Mobile Hotspot with Forwarding=Disabled (100% offline air-gap, no router needed)...",
-            )
-            self.log("Starting air-gapped Windows Mobile Hotspot from WSL2 (Forwarding=Disabled)...", "info")
-            self.win_hotspot = WindowsOfflineHotspot(WORK_DIR, platform_mode="wsl2")
-            hs_info = self.win_hotspot.start(
-                wsl_ip=detect_wsl_ipv4(),
-                nat_mode=detect_wsl_nat_mode(),
-                port=8080,
-            )
-            self.win_hotspot.start_watchdog(self._on_win_hotspot_airgap_breach)
-            self.log(
-                f"Windows air-gapped hotspot ready: SSID='{hs_info['ssid']}' IP={hs_info['ap_ip']} (Forwarding={hs_info['forwarding']}).",
-                "ok",
-            )
-            with self.lock:
-                self.use_proxy = True
-        elif use_proxy:
+        if use_proxy:
             self.set_banner(
                 "info",
                 "Starting LAN HTTP Proxy (qhen_serve --proxy)",
@@ -4296,7 +2841,7 @@ class WizardEngine:
             self.status = "waiting_portal"
 
         qserve_env = os.environ.copy()
-        if use_proxy or use_wsl_hotspot:
+        if use_proxy:
             qserve_env["QHEN_OFFLINE"] = "1"
             cmd = [
                 "stdbuf", "-oL", "-eL",
@@ -4305,7 +2850,7 @@ class WizardEngine:
                 "--web-dir", "psportal-6.0.0-root/build/www_fw73",
             ]
             self._qserve_used_sudo = False
-            self.log(f"Starting air-gapped Q-HEN Proxy ({qserve_bin.relative_to(QHEN_DIR)} --proxy; QHEN_OFFLINE=1)...", "info")
+            self.log(f"Starting air-gapped Q-HEN LAN HTTP Proxy ({qserve_bin.relative_to(QHEN_DIR)} --proxy; QHEN_OFFLINE=1)...", "info")
         else:
             cmd = [
                 "sudo", "-n", "env", "QHEN_OFFLINE=1",
@@ -4367,30 +2912,16 @@ class WizardEngine:
                         self.set_milestone("portal", "active")
                     m_proxy = re.search(r"Configure HTTP proxy on Portal:\s*(\S+)", line)
                     if m_proxy:
-                        if hs_info:
-                            addr = f"{hs_info['ap_ip']}:8080"
-                            wifi = {"connected_wifi": True, "ssid": hs_info["ssid"], "security": "WPA2-PSK", "is_win_hotspot": True}
-                        else:
-                            addr = m_proxy.group(1)
-                            if detect_platform_mode() == "wsl2":
-                                win_lan = detect_lan_ipv4(platform_mode="wsl2")
-                                if win_lan and not win_lan.startswith("127."):
-                                    port_part = addr.split(":")[1] if ":" in addr else "8080"
-                                    addr = f"{win_lan}:{port_part}"
-                            wifi = detect_active_wifi_info()
+                        addr = m_proxy.group(1)
+                        wifi = detect_active_wifi_info()
                         with self.lock:
                             self.proxy_addr = addr
                             self.wifi_info = wifi
                         self.set_milestone("ap", "done")
                         self.set_milestone("portal", "active")
-                        title_txt = (
-                            f"Action on Portal: Join Air-Gapped Hotspot '{hs_info['ssid']}' (Proxy {addr})"
-                            if hs_info
-                            else f"Action on Portal: Connect Using HTTP Proxy {addr}"
-                        )
                         self.set_banner(
                             "info",
-                            title_txt,
+                            f"Action on Portal — Connect Using HTTP Proxy {addr}",
                             "Enter the exact Wi-Fi & Proxy values shown in the card below under 'Set Up Manually' (at the bottom of your Portal's Wi-Fi list), then open PS icon -> Sign In Manually and tap 'Jailbreak' ONCE.",
                         )
                     m = re.search(r"Portal connected:\s*(\d+\.\d+\.\d+\.\d+)", line)
@@ -4414,7 +2945,7 @@ class WizardEngine:
                         if stage2_missed or port_missed:
                             raise RuntimeError(
                                 "Browser exploit succeeded, but kernel stage-2 root missed on this boot "
-                                "(s2=1 / port=1, which happens on roughly 1 in 3 boots). Hold Power to reboot the Portal, then try again."
+                                "(s2=1 / port=1 — normal ~2/3 success rate). Hold Power to reboot the Portal, then try again."
                             )
                         shell_ok = True
                         self._lock_portal_index_on_disk()
@@ -4581,17 +3112,12 @@ class WizardEngine:
                         self.set_milestone("portal", "active")
                         self.set_banner(
                             "warn",
-                            f"Action on Portal: Connect to '{AP_SSID}' & Check Update (Wait Before Downloading!)",
+                            f"Action on Portal — Connect to '{AP_SSID}' & Check Update (Wait Before Downloading!)",
                             f"1) Connect Portal to Wi-Fi '{AP_SSID}'.  2) Trigger System Software Update (or initial setup).  3) NEVER click Download until PortALL confirms 'Fetching info.json' below.",
                         )
                     m_proxy = re.search(r"Configure HTTP proxy on Portal:\s*(\S+)", line)
                     if m_proxy:
                         addr = m_proxy.group(1)
-                        if detect_platform_mode() == "wsl2":
-                            win_lan = detect_lan_ipv4(platform_mode="wsl2")
-                            if win_lan and not win_lan.startswith("127."):
-                                port_part = addr.split(":")[1] if ":" in addr else "8080"
-                                addr = f"{win_lan}:{port_part}"
                         wifi = detect_active_wifi_info()
                         with self.lock:
                             self.proxy_addr = addr
@@ -4600,7 +3126,7 @@ class WizardEngine:
                         self.set_milestone("portal", "active")
                         self.set_banner(
                             "warn",
-                            f"Action on Portal: Set HTTP Proxy to {addr} (Wait Before Downloading!)",
+                            f"Action on Portal — Set HTTP Proxy to {addr} (Wait Before Downloading!)",
                             "Enter the exact Wi-Fi & Proxy values shown in the card below under 'Set Up Manually', trigger System Software Update, and NEVER tap Download until PortALL confirms 'Fetching info.json' below.",
                         )
                     m = re.search(r"Portal connected:\s*(\d+\.\d+\.\d+\.\d+)", line)
@@ -4628,7 +3154,7 @@ class WizardEngine:
                         self.set_milestone("portal", "done")
                         self.set_milestone("intercept", "done")
                         self.set_milestone("update", "done")
-                        self.log("Q-HEN blocked an >6.0.0 update because your Portal is already on 6.0.0 or newer!", "ok")
+                        self.log("Q-HEN blocked an >6.0.0 update — your Portal is already on 6.0.0 or newer!", "ok")
                         self.set_banner(
                             "success",
                             "Portal Already on 6.0.0+ (Newer Update Safely Blocked)",
@@ -4918,7 +3444,7 @@ class WizardEngine:
 
             rc_rev, _ = self.run_cmd(self.adb_cmd("reverse", "tcp:8000", f"tcp:{local_port}"), stream=False, check=False)
             if rc_rev == 0:
-                self.log(f"Streaming {pup_path.name} offline via adb reverse (127.0.0.1:8000 -> host:{local_port}), saving ~1.25 GB on the Portal.", "ok")
+                self.log(f"Streaming {pup_path.name} offline via adb reverse (127.0.0.1:8000 -> host:{local_port}) — saves ~1.25 GB on Portal.", "ok")
                 try:
                     self.run_cmd(self.adb_cmd(
                         "shell",
@@ -4938,7 +3464,7 @@ class WizardEngine:
             # Fallback if adb reverse is unavailable
             httpd.shutdown()
             httpd.server_close()
-            self.log("adb reverse unavailable; falling back to pushing 8.0.0.pup to the Portal...", "warn")
+            self.log("adb reverse unavailable — falling back to pushing 8.0.0.pup to Portal...", "warn")
             self._adb_push_verified(pup_path, "/data/local/tmp/PS_Portal_remote_player_8.0.0.pup")
             self.run_cmd(self.adb_cmd(
                 "shell",
@@ -5040,7 +3566,7 @@ class WizardEngine:
             self.status = "waiting_sideload"
         self.set_banner(
             "warn",
-            "CRITICAL USB ORDER: Enter Android Recovery (~3–5 min)",
+            "CRITICAL USB ORDER — Enter Android Recovery (~3–5 min)",
             "1) Keep USB-C UNPLUGGED and hold VOLUME UP + Power into Recovery.  2) NOW plug USB-C into your PC and pick 'Apply update from ADB'.  What you should see: Android Recovery displays 'Now send the package you want to apply...'",
         )
         self.log("Waiting for Portal in USB 'sideload' mode...", "info")
@@ -5251,16 +3777,6 @@ class WizardEngine:
         except Exception:
             return None
 
-    def save_log_to_downloads(self):
-        dl_dir = detect_downloads_dir()
-        dl_dir.mkdir(parents=True, exist_ok=True)
-        with self.lock:
-            mode = re.sub(r"[^A-Za-z0-9_-]+", "_", self.mode or "session")
-        fname = f"portall-{mode}-{time.strftime('%Y%m%d-%H%M%S')}.log"
-        dest = dl_dir / fname
-        dest.write_text(self.format_session_log(), encoding="utf-8")
-        return dest
-
     def _worker(self, mode, apk_ids, local_apk, options=None):
         options = options or {}
         use_proxy = bool(options.get("use_proxy", False))
@@ -5301,13 +3817,7 @@ class WizardEngine:
                 self.set_banner("success", "Apps Installed!", f"Installed {len(queued)} app(s) onto your Portal.")
 
             elif mode == "temp_root":
-                pmode = detect_platform_mode()
-                if pmode in ("windows", "macos"):
-                    if not check_mitmproxy_emudhra(platform_mode=pmode) or not (QHEN_DIR / "psportal-6.0.0-root/tools/build_and_flash.py").is_file():
-                        raise RuntimeError("First-time setup is incomplete. Return to Home and click '1. First-Time Setup' first.")
-                    if pmode == "macos":
-                        use_proxy = True
-                elif not resolve_qhen_bin("qhen_serve"):
+                if not resolve_qhen_bin("qhen_serve"):
                     raise RuntimeError("Q-HEN is not built yet. Return to Home and click '1. First-Time Linux Setup' first.")
                 queued_apks = [self.cache_catalog_app(app_id) for app_id in apk_ids]
                 if local_apk:
@@ -5323,11 +3833,10 @@ class WizardEngine:
                 self.list_third_party_pkgs()
                 with self.lock:
                     self.status = "temp_root_ready"
-                stop_lbl = "Stop Proxy" if use_proxy else "Stop Hotspot"
                 self.set_banner(
                     "success",
                     "Temporary Root Active (Zero Permanent Changes)",
-                    f"Install or switch apps below. When finished, hold Power (~2–3s) on the Portal and tap Turn Off before clicking {stop_lbl}.",
+                    "Install or switch apps below. When finished, hold Power (~2–3s) on the Portal and tap Turn Off before clicking Stop Hotspot.",
                 )
 
             elif mode == "unlock":
@@ -5345,18 +3854,18 @@ class WizardEngine:
 
                 self.set_milestone("decrypt", "active")
                 if DECRYPTED_ZIP.is_file() and zipfile.is_zipfile(DECRYPTED_ZIP):
-                    self.log("Found valid pre-decrypted PS_Portal_remote_player_8.0.0.zip; reusing it.", "ok")
+                    self.log("Found valid pre-decrypted PS_Portal_remote_player_8.0.0.zip — reusing it.", "ok")
                     self._set_portal_keep_awake(True)
                 else:
                     self.set_banner(
                         "info",
-                        "Decrypting & Pulling 8.0.0.pup Offline (~6–10 min, Hands Off Portal)",
-                        "Streaming firmware via adb reverse. It's normal if the Portal returns to the PS symbol or dims. PortALL is keeping it awake in the background and will pause at the Safety Gate before anything permanent happens.",
+                        "Decrypting & Pulling 8.0.0.pup Offline (~6–10 min) — Hands Off Portal",
+                        "Streaming firmware via adb reverse. It's normal if the Portal returns to the PS symbol or dims — PortALL is keeping it awake in the background and will pause at the Safety Gate before anything permanent happens.",
                     )
                     self._decrypt_pup_offline(files["pup"], keep_awake_after=True)
                 self.set_milestone("decrypt", "done")
 
-                # MANDATORY SAFETY GATE: THREAD BLOCKS HERE UNTIL EXPLICIT USER APPROVAL
+                # MANDATORY SAFETY GATE — THREAD BLOCKS HERE UNTIL EXPLICIT USER APPROVAL
                 self.set_milestone("unlock", "active")
                 _, model = self.run_cmd(self.adb_cmd("shell", "getprop", "ro.product.model"), stream=False, check=False)
                 _, vendor_dev = self.run_cmd(self.adb_cmd("shell", "getprop", "ro.product.vendor.device"), stream=False, check=False)
@@ -5397,7 +3906,7 @@ class WizardEngine:
 
                 self.set_banner(
                     "danger",
-                    "PAUSED AT BRICK-RISK GATE: Nothing Permanent Has Happened Yet",
+                    "PAUSED AT BRICK-RISK GATE — Nothing Permanent Has Happened Yet",
                     "Review your detected Hardware, Battery, and Q-HEN Dry-Run below. You can safely click Cancel to abort with zero permanent changes.",
                 )
                 self.log(f"Paused at Safety Gate. Model={model} (vendor={vendor_dev}), Battery={bat}%, DryRun={'OK' if dry_ok else 'FAILED'}.", "warn")
@@ -5427,7 +3936,7 @@ class WizardEngine:
                     self.status = "running"
                 self.set_banner(
                     "danger",
-                    "Unlocking Bootloader: HANDS OFF PORTAL (~3–5 min)",
+                    "Unlocking Bootloader — HANDS OFF PORTAL (~3–5 min)",
                     "The Portal will wipe data and automatically reboot 3 TIMES while Android 15 builds on your PC. What you should see: an 'unlocked / different OS' notice on boot before entering Android Recovery.",
                 )
                 unlock_rc, unlock_out = self.run_cmd(
@@ -5498,7 +4007,7 @@ class WizardEngine:
                     self.set_milestone("flash", "active")
                     self.set_banner(
                         "warn",
-                        "Flashing System Images via fastbootd (~1–2 min, Do NOT Unplug USB-C)",
+                        "Flashing System Images via fastbootd (~1–2 min) — Do NOT Unplug USB-C",
                         "Rebooting Portal into userspace fastbootd and flashing ONLY system and vbmeta_system.",
                     )
                     self.run_cmd(self.adb_cmd("reboot", "fastboot", usb=True))
@@ -5695,7 +4204,7 @@ class WizardEngine:
                     self.set_milestone("fastboot", "active")
                     self.set_banner(
                         "warn",
-                        f"Creating /sdcard/Extra ({size_mib} MiB) in fastbootd (Do NOT Unplug USB-C)",
+                        f"Creating /sdcard/Extra ({size_mib} MiB) in fastbootd — Do NOT Unplug USB-C",
                         "Rebooting into userspace fastbootd, creating logical partition 'extra', and rebooting back to Android 15.",
                     )
                     self.run_cmd(self.adb_cmd("reboot", "fastboot", usb=True))
@@ -5818,7 +4327,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>PortALL: PlayStation Portal Wizard</title>
+<title>PortALL — PlayStation Portal Wizard</title>
 <style>
   :root {
     --bg: #0f172a; --card: #1b263b; --inner: #111c30; --border: #2e3f5b;
@@ -6000,14 +4509,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .log-error { color: #fca5a5; font-weight: 700; }
   .log-live { color: #cbd5e1; }
   .hidden { display: none; }
-  body.ui-simple .adv-only { display: none !important; }
-  .mode-toggle { display: inline-flex; background: var(--inner); border: 1px solid var(--border); border-radius: 8px; padding: 2px; gap: 2px; }
-  .mode-toggle .mt-btn { background: transparent; color: var(--muted); border: 0; border-radius: 6px; padding: 4px 10px; font-size: 0.76rem; font-weight: 600; cursor: pointer; }
-  .mode-toggle .mt-btn.active { background: var(--blue); color: #fff; }
-  .mode-toggle .mt-btn:hover:not(.active) { color: var(--text); }
 </style>
 </head>
-<body class="ui-simple">
+<body>
 <div class="wrap">
 
   <!-- ======================================================== -->
@@ -6021,10 +4525,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <div class="subtitle" data-i18n="subtitle">Offline-capable PlayStation Portal wizard</div>
         </div>
         <div class="row" style="gap: 8px;">
-          <div class="mode-toggle" id="uiModeToggle" role="group" aria-label="Interface Mode" title="Switch between Simple (plain-English) and Advanced (technical checks & logs)">
-            <button type="button" class="mt-btn active" id="btnUiSimple" onclick="setUiMode('simple')" data-i18n="ui_simple">Simple</button>
-            <button type="button" class="mt-btn" id="btnUiAdvanced" onclick="setUiMode('advanced')" data-i18n="ui_advanced">Advanced</button>
-          </div>
           <select id="langSelect" onchange="setLanguage(this.value)" title="Language" style="padding: 6px 8px; font-size: 0.78rem;">
             <option value="en">EN • English</option>
             <option value="ja">JA • 日本語</option>
@@ -6041,7 +4541,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
       <div class="top-notices">
         <div class="notice-disclaimer" data-i18n-html="disclaimer">
-          <strong>Disclaimer:</strong> Unofficial community tool, not affiliated with Sony or PlayStation. Provided as-is. Unlocking or flashing firmware risks data loss or bricking (128 GB models are unsupported and will brick). No Sony firmware or paid APKs are bundled; all files download directly from their original authors. Items marked <strong>Untested</strong> have not yet been verified end-to-end on real hardware.
+          <strong>Disclaimer:</strong> Unofficial community tool, not affiliated with Sony or PlayStation. Provided as-is &mdash; unlocking or flashing firmware risks data loss or bricking (128 GB models are unsupported and will brick). No Sony firmware or paid APKs are bundled; all files download directly from their original authors. Items marked <strong>Untested</strong> have not yet been verified end-to-end on real hardware.
         </div>
         <div class="notice-needs">
           <strong data-i18n="what_you_need">What You Need:</strong>
@@ -6058,16 +4558,15 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
       <div class="sec-header" style="margin-bottom: 0;">
         <div class="sec-title" style="font-size: 0.94rem;"><span data-i18n="sys_checks">System Checks &amp; Preparation</span></div>
-        <span class="subtitle adv-only" id="workDirLabel" style="margin: 0; font-size: 0.76rem;"></span>
+        <span class="subtitle" id="workDirLabel" style="margin: 0; font-size: 0.76rem;"></span>
       </div>
       <div class="status-grid" id="preflightPills">Loading checks...</div>
       <div class="row" style="margin-top: 10px;">
         <button class="small" id="btnFirstSetup" onclick="firstTimeSetup()">1. First-Time Linux Setup (~1–2m)</button>
         <button class="small" id="btnPrepareCache" onclick="prepareCache()">2. Prepare Offline Cache (~3–6m)</button>
-        <button class="secondary small hidden" id="btnDesktopShortcut" onclick="createDesktopShortcut()">Desktop Shortcut</button>
-        <button class="secondary small hidden adv-only" id="btnUpdateUpstream" onclick="updateUpstream()" data-i18n="btn_update_upstream">Update Upstream</button>
+        <button class="secondary small hidden" id="btnUpdateUpstream" onclick="updateUpstream()" data-i18n="btn_update_upstream">Update Upstream</button>
         <button class="secondary small hidden" id="btnBackupZip" onclick="downloadDecryptedZip()" data-i18n="btn_backup_zip">Backup 8.0.0.zip</button>
-        <button class="secondary small adv-only" id="btnRefreshChecks" onclick="refreshPreflight(true)" data-i18n="btn_refresh">Refresh Checks</button>
+        <button class="secondary small" id="btnRefreshChecks" onclick="refreshPreflight(true)" data-i18n="btn_refresh">Refresh Checks</button>
       </div>
       <div class="prep-bar hidden" id="prepBarHome">
         <span class="prep-text"></span>
@@ -6252,7 +4751,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <div class="row" style="margin-top: 8px; gap: 6px;">
             <span class="badge safe" id="setupBadge">Mode</span>
             <span class="badge untested hidden" id="setupUntested">Untested</span>
-            <span class="eta-tag" id="setupEta">Est. ...</span>
+            <span class="eta-tag" id="setupEta">Est. --</span>
           </div>
         </div>
         <div class="row">
@@ -6391,17 +4890,24 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
 
       <div class="hidden" id="wslFirewallBox" style="margin-top: 12px; padding: 11px 13px; border-radius: 10px; border: 1px solid var(--amber-border); background: var(--amber-bg);">
-        <div class="row" style="justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px;">
-          <strong id="wslFirewallHeading" style="font-size: 0.85rem; color: var(--amber-text);">Windows Proxy &amp; Firewall Setup (TCP 8080)</strong>
-          <div class="row" style="gap: 6px;">
-            <button class="small" id="btnAutoWinNet" type="button" onclick="autoConfigureWinNetwork()">Allow Proxy &amp; Firewall (1-Click)</button>
-            <button class="secondary small adv-only" type="button" onclick="copyWslFirewallCmd()">Copy PowerShell</button>
+        <div class="hidden" id="wslNatWarnRow" style="margin-bottom: 10px; padding-bottom: 9px; border-bottom: 1px solid rgba(217, 155, 45, 0.3);">
+          <div class="row" style="justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 5px;">
+            <strong style="font-size: 0.83rem; color: #fca5a5;">Action Needed: WSL2 Is in NAT Mode (Switch to Mirrored Networking)</strong>
+            <button class="secondary small" type="button" onclick="copyWslMirroredCmd()">Copy Mirrored Setup Command</button>
           </div>
+          <div style="font-size: 0.78rem; color: #f8e5ba; line-height: 1.45;">
+            WSL2 currently has a private <code>172.x.x.x</code> NAT IP that your Portal cannot reach over Wi-Fi. Paste this once in Windows PowerShell, then relaunch PortALL:
+          </div>
+          <pre id="wslMirroredCmdText" style="margin: 6px 0 0; padding: 7px; border-radius: 8px; background: rgba(7, 13, 25, 0.75); color: #cbd5e1; font-size: 0.72rem; overflow-x: auto; white-space: pre-wrap; word-break: break-all;"></pre>
         </div>
-        <div id="wslFirewallSub" style="font-size: 0.8rem; color: #f8e5ba; line-height: 1.45;">
-          Click <strong>Allow Proxy &amp; Firewall (1-Click)</strong> and accept the Windows Admin prompt so your Portal can connect to PortALL on port <code>8080</code> (works on Windows 10 &amp; 11 with zero reboot).
+        <div class="row" style="justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px;">
+          <strong style="font-size: 0.83rem; color: var(--amber-text);">Windows 11 + WSL2 One-Time Firewall Rule (TCP 8080, Local Subnet)</strong>
+          <button class="secondary small" type="button" onclick="copyWslFirewallCmd()">Copy PowerShell Command</button>
         </div>
-        <pre id="wslFirewallCmdText" class="adv-only" style="margin: 8px 0 0; padding: 8px; border-radius: 8px; background: rgba(7, 13, 25, 0.75); color: #cbd5e1; font-size: 0.72rem; overflow-x: auto; white-space: pre-wrap; word-break: break-all;"></pre>
+        <div style="font-size: 0.78rem; color: #f8e5ba; line-height: 1.45;">
+          Run this once in any Windows <strong>PowerShell</strong> window (auto-prompts for Admin UAC) so your Portal can reach PortALL's proxy on port <code>8080</code>:
+        </div>
+        <pre id="wslFirewallCmdText" style="margin: 8px 0 0; padding: 8px; border-radius: 8px; background: rgba(7, 13, 25, 0.75); color: #cbd5e1; font-size: 0.72rem; overflow-x: auto; white-space: pre-wrap; word-break: break-all;"></pre>
       </div>
     </div>
 
@@ -6409,7 +4915,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div class="card hidden" id="setupQRemoteLanCard">
       <div class="sec-header" style="margin-bottom: 6px;">
         <div>
-          <strong>qRemoteLan: Native LAN Remote Play (Optional)</strong>
+          <strong>qRemoteLan — Native LAN Remote Play (Optional)</strong>
           <div class="subtitle" style="font-size: 0.79rem;">
             Use stock Qmaster with a homebrew PS5 over local LAN (no PSN, full native triggers &amp; haptics). Downloads directly from
             <a href="https://github.com/hydraxis0/qRemoteLan" target="_blank" rel="noopener">hydraxis0/qRemoteLan</a>.
@@ -6469,7 +4975,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <div>
           <h1 id="sessTitle">Active Session</h1>
           <div class="row" style="margin-top: 8px; gap: 6px;">
-            <span class="eta-tag" id="sessEstimate">Est. ...</span>
+            <span class="eta-tag" id="sessEstimate">Est. --</span>
             <span class="eta-tag" id="sessElapsed">Elapsed: 0:00</span>
             <span class="eta-tag" id="sessRisk"></span>
             <span class="stat ok hidden" id="sessFreeSpace"><span class="dot"></span><span id="sessFreeText"></span></span>
@@ -6505,7 +5011,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </div>
         <div class="proxy-field">
           <div class="pf-lbl">Password &amp; IP / DNS</div>
-          <div class="pf-val" id="pcPwdInfo" style="font-family: inherit; font-size: 0.84rem;">Your Wi-Fi password &bull; IP &amp; DNS: Automatic</div>
+          <div class="pf-val" style="font-family: inherit; font-size: 0.84rem;">Your Wi-Fi password &bull; IP &amp; DNS: Automatic</div>
         </div>
         <div class="proxy-field">
           <div class="pf-lbl">Proxy Server</div>
@@ -6513,7 +5019,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </div>
         <div class="proxy-field hi">
           <div class="pf-lbl">Proxy Address</div>
-          <div class="pf-val" id="pcHostIp">...</div>
+          <div class="pf-val" id="pcHostIp">--</div>
         </div>
         <div class="proxy-field hi">
           <div class="pf-lbl">Port Number</div>
@@ -6541,7 +5047,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
       <details id="qrlSessionDetails" style="margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);">
         <summary style="cursor: pointer; font-size: 0.86rem;">
-          <strong>qRemoteLan: Native LAN Remote Play (Optional)</strong>
+          <strong>qRemoteLan — Native LAN Remote Play (Optional)</strong>
           <span class="badge untested" id="qrlSessionBadge" style="margin-left: 6px;">Not Cached</span>
         </summary>
         <p class="subtitle" style="margin: 6px 0 9px; font-size: 0.78rem;">
@@ -6573,18 +5079,18 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <a href="https://www.google.com/android/uncertified/" target="_blank" rel="noopener" style="font-size: 0.84rem; font-weight: 600;">Open google.com/android/uncertified/ &nearr;</a>
       </div>
       <div class="row">
-        <button class="sage" onclick="applyPlayProtect()">I Registered It, Apply Certification Now</button>
+        <button class="sage" onclick="applyPlayProtect()">I Registered It &mdash; Apply Certification Now</button>
       </div>
     </div>
 
     <div class="gate hidden" id="unlockGate">
-      <strong style="color: #fca5a5; font-size: 1.06rem;">!!! BRICK RISK GATE: STEP 7 (qhen_unlock --install) !!!</strong>
+      <strong style="color: #fca5a5; font-size: 1.06rem;">!!! BRICK RISK GATE — STEP 7 (qhen_unlock --install) !!!</strong>
       <div style="margin-top: 8px;">
         Detected Hardware: <strong id="gateModel">-</strong> &nbsp;|&nbsp; Battery: <strong id="gateBat">-</strong>% &nbsp;|&nbsp; Q-HEN Dry-Run: <strong id="gateDryRun">-</strong>
       </div>
       <div id="gateBlockBox" class="hidden" style="margin-top: 10px; padding: 10px; background: #7f1d1d; border-radius: 8px;"></div>
       <ul>
-        <li>Original 16 GB Portal ONLY (CFI-Y1000 / 1001 / 1016, NOT 128 GB).</li>
+        <li>Original 16 GB Portal ONLY (CFI-Y1000 / 1001 / 1016 &mdash; NOT 128 GB).</li>
         <li>Battery is at least 60% (plug the Portal into a charger if battery is close to 60%).</li>
         <li>Unlocking WIPES ALL DATA and automatically reboots 3 TIMES (~3–5 min).</li>
         <li>Do NOT touch Power, force-shutdown, or factory-reset mid-process until all 3 reboots finish.</li>
@@ -6604,11 +5110,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <strong data-i18n="live_log">Live Activity Log</strong>
         <div class="row">
           <span class="subtitle" id="statusLabel" style="margin: 0;">Status: idle</span>
-          <button class="secondary small hidden" id="btnToggleLog" onclick="toggleLogBox()">Show Technical Log</button>
           <button class="secondary small hidden" id="btnJumpLatest" onclick="jumpLogLatest()">&darr; Latest</button>
           <button class="secondary small" onclick="copyLog()" data-i18n="copy_log">Copy Log</button>
-          <button class="secondary small" id="btnSaveDownloads" onclick="saveLogDownloads()" data-i18n="save_downloads">Save to Downloads</button>
-          <button class="secondary small adv-only" id="btnSaveLog" onclick="downloadSessionLog()" data-i18n="save_log">Save Log</button>
+          <button class="secondary small" id="btnSaveLog" onclick="downloadSessionLog()" data-i18n="save_log">Save Log</button>
           <button class="danger small hidden" id="btnStopSession" onclick="stopAll()">Cancel</button>
         </div>
       </div>
@@ -6635,109 +5139,6 @@ let optSafeUpdateConn = "proxy";
 let optUseProxy = false;
 let optUpdateMethod = "fastboot";
 let optExtraAction = "create";
-let currentUiMode = "simple";
-let logExpandedSimple = false;
-
-const SIMPLE_MODE_DESCS_EN = {
-  m_safe_desc: "Only for older Portals below 6.0.0. Safely updates to 6.0.0 while blocking 8.0.0+. Skip this if you are already on 6.0.0–7.3.0.",
-  m_temp_desc: "Safely try extra streaming apps (PXPlay, Chiaki, Moonlight) and emulators on 6.0.0–7.3.0. Zero brick risk; rebooting returns your Portal to normal.",
-  m_unlock_desc: "Replace Sony's system with full Android 15 on 6.0.0–7.3.0. Includes automatic hardware, battery, and safety checks before anything permanent happens.",
-  t_apps_desc: "Install free streaming apps, launchers, and emulators onto your unlocked Android 15 Portal over USB-C.",
-  t_upd_desc: "Update Android 15 on your unlocked Portal without erasing your apps or games.",
-  t_stock_desc: "Switch an unlocked Portal back to Sony's official 8.0.0 software while keeping recovery intact.",
-  t_pp_desc: "Fix the 'device is not certified' Google Play Store message on unlocked Android 15 Portals.",
-  t_extra_desc: "Unlock ~2.5 GB of bonus internal storage (/sdcard/Extra) for extra apps and games on Android 15.",
-};
-
-function applyUiMode(persist=false) {
-  const isSimple = (currentUiMode !== "advanced");
-  document.body.classList.toggle("ui-simple", isSimple);
-  document.body.classList.toggle("ui-advanced", !isSimple);
-  const bS = document.getElementById("btnUiSimple");
-  const bA = document.getElementById("btnUiAdvanced");
-  if (bS) bS.classList.toggle("active", isSimple);
-  if (bA) bA.classList.toggle("active", !isSimple);
-
-  // Use plain-English descriptions on Home in Simple mode (English); restore full i18n in Advanced or other languages
-  for (const [key, simpleTxt] of Object.entries(SIMPLE_MODE_DESCS_EN)) {
-    const el = document.querySelector(`[data-i18n="${key}"]`);
-    if (el) {
-      el.textContent = (isSimple && currentLang === "en") ? simpleTxt : t(key);
-    }
-  }
-
-  // Collapse raw terminal console by default in Simple mode (expandable anytime + auto-expands on error)
-  const logBox = document.getElementById("logBox");
-  const btnTgl = document.getElementById("btnToggleLog");
-  if (logBox && btnTgl) {
-    if (isSimple) {
-      btnTgl.classList.remove("hidden");
-      logBox.classList.toggle("hidden", !logExpandedSimple);
-      btnTgl.textContent = logExpandedSimple ? t("hide_log") : t("show_log");
-    } else {
-      btnTgl.classList.add("hidden");
-      logBox.classList.remove("hidden");
-    }
-  }
-
-  if (preflight) {
-    renderPreflightPills();
-    if (currentView === "setup" && setupMode) {
-      openSetup(setupMode);
-    }
-  }
-  if (persist) {
-    try { localStorage.setItem("portall_ui_mode", currentUiMode); } catch {}
-    api("/api/ui_mode", "POST", { ui_mode: currentUiMode }).catch(() => {});
-  }
-}
-
-function setUiMode(mode) {
-  currentUiMode = (mode === "advanced") ? "advanced" : "simple";
-  applyUiMode(true);
-}
-
-function toggleLogBox() {
-  logExpandedSimple = !logExpandedSimple;
-  applyUiMode(false);
-}
-
-async function autoConfigureWinNetwork() {
-  const btn = document.getElementById("btnAutoWinNet");
-  const orig = btn ? btn.textContent : "";
-  if (btn) { btn.disabled = true; btn.textContent = "Waiting for Windows UAC..."; }
-  try {
-    const res = await api("/api/win_configure_network", "POST", {});
-    await refreshPreflight(false);
-    if (res.win_net && !res.win_net.needs_fix) {
-      alert("Windows Proxy & Firewall configured cleanly for port 8080!");
-    } else {
-      alert("Windows command finished. Click Refresh or re-check if your firewall rule is active.");
-    }
-  } catch (e) {
-    alert("Could not auto-configure Windows network: " + e.message);
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = orig; }
-  }
-}
-
-async function createDesktopShortcut() {
-  try {
-    const res = await api("/api/create_desktop_shortcut", "POST", {});
-    alert("Desktop shortcut created!\n" + res.path + "\n\nNext time, just double-click PortALL.cmd on your Desktop.");
-  } catch (e) {
-    alert("Could not create Desktop shortcut: " + e.message);
-  }
-}
-
-async function saveLogDownloads() {
-  try {
-    const res = await api("/api/save_log_downloads", "POST", {});
-    alert("Log saved to:\n" + res.path);
-  } catch (e) {
-    downloadSessionLog();
-  }
-}
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -6807,7 +5208,7 @@ function updateStorageBudget() {
   const instMb = rawInst > 0 && rawInst < 1 ? rawInst.toFixed(1) : String(Math.round(rawInst));
   const pct = Math.min(100, Math.round((rawInst / usable) * 1000) / 10);
   document.getElementById("budgetSummary").textContent =
-    `Selected: ${count} app${count === 1 ? "" : "s"} (~${apkMb.toFixed(1)} MB APK · ~${instMb} MB est. on Portal, ${pct}% of ~6.3 GB)`;
+    `Selected: ${count} app${count === 1 ? "" : "s"} — ~${apkMb.toFixed(1)} MB APK · ~${instMb} MB est. on Portal (${pct}% of ~6.3 GB)`;
   document.getElementById("budgetFill").style.width = Math.max(count ? 2 : 0, Math.min(100, pct)) + "%";
 }
 
@@ -6834,11 +5235,11 @@ function renderCatalog() {
     let cacheBtn = "";
     if (app.update_available) {
       const tip = app.cached_tag
-        ? `Cached ${app.cached_tag}, latest is ${app.release_tag}. Click to update`
-        : `Newer release ${app.release_tag} available. Click to update`;
+        ? `Cached ${app.cached_tag}, latest is ${app.release_tag} — click to update`
+        : `Newer release ${app.release_tag} available — click to update`;
       cacheBtn = `<button class="small" title="${esc(tip)}" onclick="cacheSingleApp('${esc(app.id)}', true)">Update (${esc(app.release_tag)})</button>`;
     } else if (app.cached_file) {
-      cacheBtn = `<button class="sage small" title="Cached locally (${esc(app.cached_file)}). Click to re-download latest" onclick="cacheSingleApp('${esc(app.id)}', true)">&#10003; Cached</button>`;
+      cacheBtn = `<button class="sage small" title="Cached locally (${esc(app.cached_file)}) — click to re-download latest" onclick="cacheSingleApp('${esc(app.id)}', true)">&#10003; Cached</button>`;
     } else {
       cacheBtn = `<button class="secondary small" onclick="cacheSingleApp('${esc(app.id)}', false)">Cache</button>`;
     }
@@ -7009,7 +5410,7 @@ function refreshSafeUpdatePreview() {
       <li>Stop the hotspot and continue to <strong>Temporary Root</strong> or <strong>Permanent Unlock</strong>.</li>`;
     disc.innerHTML = `<strong>Safety Rules:</strong><ul>
       <li><strong>Never click Download</strong> until PortALL confirms <code>Fetching info.json:</code> in the log.</li>
-      <li>If PortALL logs <code>Blocked PUP targeting firmware 8.0.0</code>, your Portal is already on <code>6.0.0+</code>, so skip straight to Temporary Root or Permanent Unlock.</li>
+      <li>If PortALL logs <code>Blocked PUP targeting firmware 8.0.0</code>, your Portal is already on <code>6.0.0+</code> — skip straight to Temporary Root or Permanent Unlock.</li>
     </ul>`;
     btn.textContent = "Start Safe 6.0.0 Hotspot →";
   } else {
@@ -7020,7 +5421,7 @@ function refreshSafeUpdatePreview() {
       <li>Download, install, and reboot into <code>6.0.0</code>, then stop the proxy.</li>`;
     disc.innerHTML = `<strong>Safety Rules:</strong><ul>
       <li><strong>Never click Download</strong> until PortALL confirms <code>Fetching info.json:</code> in the log.</li>
-      <li>If PortALL logs <code>Blocked PUP targeting firmware 8.0.0</code>, your Portal is already on <code>6.0.0+</code>, so skip straight to Temporary Root or Permanent Unlock.</li>
+      <li>If PortALL logs <code>Blocked PUP targeting firmware 8.0.0</code>, your Portal is already on <code>6.0.0+</code> — skip straight to Temporary Root or Permanent Unlock.</li>
       <li><strong>LAN Proxy tip:</strong> After updating, forget your home Wi-Fi on the Portal (or keep the proxy enabled) so it cannot auto-update to <code>8.0.0+</code>.</li>
     </ul>`;
     btn.textContent = "Start Safe 6.0.0 Proxy →";
@@ -7074,7 +5475,7 @@ function refreshUpdatePreview() {
       <li>Reboot into <code>fastbootd</code>, flash <strong>only</strong> <code>system</code> and <code>vbmeta_system</code>, and reboot to Android 15.</li>`;
     disc.innerHTML = `<strong>Notes:</strong><ul>
       <li>Requires USB Debugging ON and Quick Settings <strong>USB Hub &rarr; USB-C</strong> (switch back to <strong>DualSense</strong> afterwards to restore the built-in controller).</li>
-      <li>Use only on an existing Q-HEN Android 15 GSI install on the same base firmware, never when switching from stock to GSI.</li>
+      <li>Use only on an existing Q-HEN Android 15 GSI install on the same base firmware — never when switching from stock to GSI.</li>
       <li>Preserves user data and <code>/sdcard/Extra</code>; never touches A/B slots or bootloader/AVB partitions.</li>
     </ul>`;
     btn.textContent = "Build & Flash via Fastbootd →";
@@ -7084,7 +5485,7 @@ function refreshUpdatePreview() {
       <li>Unplug USB-C, hold <strong>Volume Up + Power</strong> for Recovery, plug back in, and pick <strong>Apply update from ADB</strong>.</li>
       <li>Sideload automatically, then select <strong>Reboot system now</strong>.</li>`;
     disc.innerHTML = `<strong>Notes:</strong><ul>
-      <li>Use only on an existing Q-HEN Android 15 install. Never pass <code>--no-wipe</code> when switching from stock to GSI.</li>
+      <li>Use only on an existing Q-HEN Android 15 install — never pass <code>--no-wipe</code> when switching from stock to GSI.</li>
       <li>Full OTA sideloads wipe <code>/sdcard/Extra</code>; back it up and remove it first (or use Fastbootd Quick Update).</li>
     </ul>`;
     btn.textContent = "Build & Sideload Full OTA →";
@@ -7102,7 +5503,7 @@ function refreshExtraPreview() {
       <li>Detect your Android 15 Portal over USB ADB.</li>
       <li>Reboot into <code>fastbootd</code>, delete logical partition <code>extra</code>, and reboot to Android 15.</li>`;
     disc.innerHTML = `<strong>Notes:</strong><ul>
-      <li><strong>Back up <code>/sdcard/Extra</code> first.</strong> Deleting the partition erases its contents permanently.</li>
+      <li><strong>Back up <code>/sdcard/Extra</code> first</strong> — deleting the partition erases its contents permanently.</li>
       <li>Your Android apps and <code>/data</code> are untouched.</li>
     </ul>`;
     btn.textContent = "Remove /sdcard/Extra →";
@@ -7113,7 +5514,7 @@ function refreshExtraPreview() {
       <li>Format <code>extra</code> as <code>ext4</code> and mount at <code>/sdcard/Extra</code> (auto-mounts on boot via <code>qhen.sh</code>).</li>`;
     disc.innerHTML = `<strong>Notes:</strong><ul>
       <li>Requires Q-HEN Android 15 (<code>db108a0+</code>) with USB Debugging ON and Quick Settings <strong>USB Hub &rarr; USB-C</strong> (switch back to <strong>DualSense</strong> afterwards).</li>
-      <li>Preserved by Fastbootd Quick Updates, but wiped by Full Recovery OTA sideloads. Back up and remove it before a full OTA.</li>
+      <li>Preserved by Fastbootd Quick Updates, but wiped by Full Recovery OTA sideloads — back up and remove before a full OTA.</li>
       <li>Unencrypted and not counted inside Android's default Storage total.</li>
     </ul>`;
     btn.textContent = "Create & Mount /sdcard/Extra →";
@@ -7151,8 +5552,7 @@ function openSetup(mode) {
   unt.classList.toggle("hidden", !!meta.tested);
 
   const pmode = (preflight && preflight.platform_mode) || "linux";
-  const isSimple = (currentUiMode !== "advanced");
-  const nativeSupported = (preflight && preflight.native_supported_modes) || ["temp_root", "usb_apps", "play_protect", "extra_storage"];
+  const nativeSupported = (preflight && preflight.native_supported_modes) || ["usb_apps", "play_protect", "extra_storage"];
   const isNativeBlocked = (pmode === "windows" || pmode === "macos") && !nativeSupported.includes(mode);
   const nativeBox = document.getElementById("nativeModeNotice");
   const nativeBody = document.getElementById("nativeModeNoticeBody");
@@ -7160,69 +5560,27 @@ function openSetup(mode) {
     nativeBox.classList.toggle("hidden", !isNativeBlocked);
     if (isNativeBlocked) {
       nativeBody.innerHTML = pmode === "windows"
-        ? `<strong>Temporary Root</strong>, <strong>Install Apps</strong>, <strong>Play Protect</strong>, and <strong>Extra Storage</strong> all work right here on Native Windows! For <strong>Permanent Unlock</strong>, <strong>Safe Update to 6.0.0</strong>, <strong>Android 15 Updates</strong>, or <strong>Revert to Stock</strong>, double-click <code>Start-PortALL.cmd</code> and pick <strong>[2] Full Mode (Windows 10/11 WSL2)</strong> (zero reboot, automatic USB bridging), or boot a Linux Mint Live USB.`
-        : `<strong>Temporary Root</strong>, <strong>Install Apps</strong>, <strong>Play Protect</strong>, and <strong>Extra Storage</strong> all work right here on Native macOS! For <strong>Permanent Unlock</strong>, <strong>Safe Update to 6.0.0</strong>, or Android 15 OTA builds, boot a <strong>Linux Mint 27 Live USB</strong> (or Linux VM with bridged networking + USB passthrough).`;
+        ? `This mode needs Linux Q-HEN tools (<code>qhen_serve</code> / <code>ext4</code> image builder). On <strong>Windows 11</strong>, run PortALL inside <strong>WSL2 Ubuntu</strong> (zero reboot, uses your Windows USB <code>adb.exe</code> automatically), or boot a <strong>Linux Mint 27 Live USB</strong>. Native Windows supports <strong>Install Apps</strong>, <strong>Play Protect Certification</strong>, and <strong>Extra Storage</strong> directly.`
+        : `This mode needs Linux Q-HEN tools (<code>qhen_serve</code> / <code>ext4</code> image builder). Boot a <strong>Linux Mint 27 Live USB</strong> (or Linux VM with bridged networking + USB passthrough). Native macOS supports <strong>Install Apps</strong>, <strong>Play Protect Certification</strong>, and <strong>Extra Storage</strong> directly.`;
     }
   }
   btn.disabled = isNativeBlocked;
 
-  const winNet = (preflight && preflight.win_net) || {};
   const wslFwBox = document.getElementById("wslFirewallBox");
   const wslFwTxt = document.getElementById("wslFirewallCmdText");
-  const wslFwHead = document.getElementById("wslFirewallHeading");
-  const wslFwSub = document.getElementById("wslFirewallSub");
-  const btnAutoWin = document.getElementById("btnAutoWinNet");
-  const proxyModes = (pmode === "windows") ? ["temp_root"] : ["safe_update_600", "temp_root", "unlock"];
-  const showWinNet = !!winNet.applicable && proxyModes.includes(mode);
+  const wslNatRow = document.getElementById("wslNatWarnRow");
+  const wslMirTxt = document.getElementById("wslMirroredCmdText");
+  const showWslFw = (pmode === "wsl2") && ["safe_update_600", "temp_root", "unlock"].includes(mode) && !!(preflight && preflight.wsl_firewall_cmd);
   if (wslFwBox && wslFwTxt) {
-    wslFwBox.classList.toggle("hidden", !showWinNet);
-    if (showWinNet) {
-      wslFwTxt.textContent = winNet.fix_cmd || (preflight && preflight.wsl_firewall_cmd) || "";
-      if (!winNet.needs_fix) {
-        wslFwBox.style.borderColor = "var(--sage-border)";
-        wslFwBox.style.background = "var(--sage-bg)";
-        if (wslFwHead) {
-          wslFwHead.style.color = "var(--sage-text)";
-          wslFwHead.textContent = "✓ Windows Proxy & Firewall Ready (TCP 8080)";
-        }
-        if (wslFwSub) {
-          wslFwSub.style.color = "#d6f2e2";
-          wslFwSub.innerHTML = winNet.nat_mode
-            ? `Windows Firewall and WSL2 NAT port-forwarding (<code>${esc(winNet.win_lan_ip || "LAN")}:8080</code> &rarr; WSL) are active. Ready to connect your Portal!`
-            : `Windows Firewall allows local-network Portal connections on TCP port <code>8080</code>.`;
-        }
-        if (btnAutoWin) {
-          btnAutoWin.className = "secondary small";
-          btnAutoWin.textContent = "Re-apply (UAC)";
-        }
-      } else {
-        wslFwBox.style.borderColor = "var(--amber-border)";
-        wslFwBox.style.background = "var(--amber-bg)";
-        if (wslFwHead) {
-          wslFwHead.style.color = "var(--amber-text)";
-          wslFwHead.textContent = winNet.nat_mode
-            ? "One-Time Windows Setup Needed (Proxy Port-Forward & Firewall 8080)"
-            : "One-Time Windows Firewall Rule Needed (TCP 8080)";
-        }
-        if (wslFwSub) {
-          wslFwSub.style.color = "#f8e5ba";
-          wslFwSub.innerHTML = winNet.nat_mode
-            ? `Click <strong>Allow Proxy &amp; Firewall (1-Click)</strong> and accept the Windows Admin prompt so your Portal can reach WSL2 over Wi-Fi (works on Windows 10 &amp; 11 with zero reboot).`
-            : `Click <strong>Allow Proxy &amp; Firewall (1-Click)</strong> and accept the Windows Admin prompt so your Portal can connect to PortALL on port <code>8080</code>.`;
-        }
-        if (btnAutoWin) {
-          btnAutoWin.className = "small";
-          btnAutoWin.textContent = "Allow Proxy & Firewall (1-Click)";
-        }
-      }
-    }
+    wslFwBox.classList.toggle("hidden", !showWslFw);
+    if (showWslFw) wslFwTxt.textContent = preflight.wsl_firewall_cmd;
   }
-  const isWinHotspotPlatform = (pmode === "windows" || pmode === "wsl2");
-  const forceProxyPlatform = (pmode === "macos");
-  if (pmode === "wsl2" && mode === "safe_update_600") {
-    optSafeUpdateConn = "proxy";
+  if (wslNatRow && wslMirTxt) {
+    const showNat = showWslFw && !!(preflight && preflight.wsl_nat_mode && preflight.wsl_mirrored_cmd);
+    wslNatRow.classList.toggle("hidden", !showNat);
+    if (showNat) wslMirTxt.textContent = preflight.wsl_mirrored_cmd;
   }
-  if (forceProxyPlatform && ["safe_update_600", "temp_root", "unlock"].includes(mode)) {
+  if (pmode === "wsl2" && ["safe_update_600", "temp_root", "unlock"].includes(mode)) {
     optSafeUpdateConn = "proxy";
     optUseProxy = true;
   }
@@ -7230,33 +5588,24 @@ function openSetup(mode) {
   const pxCard = document.getElementById("choice-conn-proxy");
   const safeApCard = document.getElementById("choice-safe-ap");
   if (apCard && pxCard) {
-    apCard.style.opacity = forceProxyPlatform ? "0.45" : "";
-    apCard.style.pointerEvents = forceProxyPlatform ? "none" : "";
+    const isWsl = (pmode === "wsl2");
+    apCard.style.opacity = isWsl ? "0.45" : "";
+    apCard.style.pointerEvents = isWsl ? "none" : "";
     const apTitle = apCard.querySelector(".choice-title");
-    const apDesc = apCard.querySelector(".choice-desc");
     const pxTitle = pxCard.querySelector(".choice-title");
-    const pxDesc = pxCard.querySelector(".choice-desc");
-    if (isWinHotspotPlatform) {
-      if (apTitle) apTitle.innerHTML = `Offline Windows Hotspot <span class="badge safe">Recommended</span>`;
-      if (apDesc) apDesc.innerHTML = `100% air-gapped hotspot straight from your Windows Wi-Fi card (internet sharing disabled). <strong>No router needed</strong>; enter <code>192.168.137.1:8080</code> as Proxy on Portal.`;
-      if (pxTitle) pxTitle.innerHTML = `LAN HTTP Proxy (Router)`;
-      if (pxDesc) pxDesc.innerHTML = `Use your existing Wi-Fi router (or offline router) instead of Windows Mobile Hotspot.`;
-    } else if (forceProxyPlatform) {
-      if (apTitle) apTitle.innerHTML = `Offline Wi-Fi AP <span class="badge untested">Windows / Linux only</span>`;
-      if (pxTitle) pxTitle.innerHTML = `LAN HTTP Proxy <span class="badge safe">Recommended</span>`;
-    } else {
-      if (apTitle) apTitle.innerHTML = `Offline Wi-Fi AP <span class="badge safe">Recommended</span>`;
-      if (apDesc) apDesc.innerHTML = `100% air-gapped <code>PortALL</code> hotspot on your PC. Blocks all internet traffic; requires AP Wi-Fi card &amp; <code>sudo</code>.`;
-      if (pxTitle) pxTitle.innerHTML = `LAN HTTP Proxy`;
-      if (pxDesc) pxDesc.innerHTML = `Fallback if your PC lacks AP Wi-Fi (no <code>sudo</code>). Portal routes through your router using your PC as proxy.`;
-    }
+    if (apTitle) apTitle.innerHTML = isWsl
+      ? `Offline Wi-Fi AP <span class="badge untested">Linux / Live USB only</span>`
+      : `Offline Wi-Fi AP <span class="badge safe">Recommended</span>`;
+    if (pxTitle) pxTitle.innerHTML = isWsl
+      ? `LAN HTTP Proxy <span class="badge safe">Recommended</span>`
+      : `LAN HTTP Proxy`;
   }
   if (safeApCard) {
-    const disableSafeAp = (pmode === "wsl2" || pmode === "windows" || pmode === "macos");
-    safeApCard.style.opacity = disableSafeAp ? "0.45" : "";
-    safeApCard.style.pointerEvents = disableSafeAp ? "none" : "";
+    const isWsl = (pmode === "wsl2");
+    safeApCard.style.opacity = isWsl ? "0.45" : "";
+    safeApCard.style.pointerEvents = isWsl ? "none" : "";
     const sTitle = safeApCard.querySelector(".choice-title");
-    if (sTitle) sTitle.innerHTML = disableSafeAp
+    if (sTitle) sTitle.innerHTML = isWsl
       ? `Online Wi-Fi AP <span class="badge untested">Linux / Live USB only</span>`
       : `Online Wi-Fi AP`;
   }
@@ -7276,15 +5625,12 @@ function openSetup(mode) {
     badge.className = "badge safe"; badge.textContent = "Zero Brick Risk";
     eta.textContent = "~3–5 min";
     title.textContent = "Temporary Root";
-    desc.textContent = isSimple
-      ? "Try extra streaming apps and emulators on stock 6.0.0–7.3.0 with zero permanent changes (reverts when you reboot)."
-      : "qLiteOut-style RAM-only root on stock 6.0.0–7.3.0 with optional Wi-Fi app install & launch.";
+    desc.textContent = "qLiteOut-style RAM-only root on stock 6.0.0–7.3.0 with optional Wi-Fi app install & launch.";
     document.getElementById("appsCardHeading").textContent = "Free & Open-Source Apps (Optional)";
     appsCard.classList.remove("hidden");
-    const showConnWrap = !(isSimple && forceProxyPlatform);
-    if (showConnWrap || showWinNet) optCard.classList.remove("hidden");
-    if (showConnWrap) optProxy.classList.remove("hidden");
-    if (!isSimple) qrlCard.classList.remove("hidden");
+    optCard.classList.remove("hidden");
+    optProxy.classList.remove("hidden");
+    qrlCard.classList.remove("hidden");
     btn.className = "sage"; btn.textContent = "Start Temporary Root →";
     setUseProxy(optUseProxy);
   } else if (mode === "usb_apps") {
@@ -7303,12 +5649,9 @@ function openSetup(mode) {
     badge.className = "badge perm"; badge.textContent = "Bootloader";
     eta.textContent = "~15–25 min";
     title.textContent = "Permanent Unlock";
-    desc.textContent = isSimple
-      ? "Installs full Android 15 on your 16 GB Portal (6.0.0–7.3.0) with automatic hardware & battery checks before unlocking."
-      : "Decrypts 8.0.0 offline, verifies hardware & battery at a mandatory Safety Gate, then unlocks and sideloads Android 15.";
-    const showConnWrap = !(isSimple && forceProxyPlatform);
-    if (showConnWrap || showWinNet) optCard.classList.remove("hidden");
-    if (showConnWrap) optProxy.classList.remove("hidden");
+    desc.textContent = "Decrypts 8.0.0 offline, verifies hardware & battery at a mandatory Safety Gate, then unlocks and sideloads Android 15.";
+    optCard.classList.remove("hidden");
+    optProxy.classList.remove("hidden");
     permCard.classList.remove("hidden");
     document.getElementById("permCardHeading").textContent = "Readiness";
     disc.innerHTML = `<strong>Critical Brick Warnings:</strong><ul>
@@ -7383,99 +5726,9 @@ function openSetup(mode) {
   }
 }
 
-function renderPreflightPills() {
-  if (!preflight) return;
-  const p = preflight;
-  const pmode = p.platform_mode || "linux";
-  const isNativeWinMac = (pmode === "windows" || pmode === "macos");
-  const isSimple = (currentUiMode !== "advanced");
-  const minGb = p.min_disk_gb || 10;
-  const winNet = p.win_net || {};
-
-  const setupReady = isNativeWinMac
-    ? !!(p.adb_installed && p.fastboot_installed && p.mitmproxy_ok && p.exploit_repo)
-    : (pmode === "wsl2"
-      ? !!(p.offline_airgapped && p.exploit_repo && p.adb_installed && p.win_adb_installed && p.win_fastboot_installed && p.mitmproxy_ok && p.e2fsprogs_ok)
-      : !!(p.offline_airgapped && p.exploit_repo && p.adb_installed && p.fastboot_installed && p.mitmproxy_ok && p.e2fsprogs_ok));
-  const cacheReady = !!((p.pup_cached || p.decrypted_zip) && p.gsi_cached && p.exploit_repo);
-
-  let chips = [];
-  if (isSimple) {
-    const platName = pmode === "windows"
-      ? "Native Windows (Temp Root + USB Tools)"
-      : (pmode === "macos"
-        ? "Native macOS (Temp Root + USB Tools)"
-        : (pmode === "wsl2" ? "Windows WSL2 (Full Mode)" : "Linux (Full Mode)"));
-    chips.push(statChip(platName, "ok"));
-    chips.push(statChip(setupReady ? "First-Time Setup: Ready" : "Step 1 Needed: Click First-Time Setup", setupReady ? "ok" : "warn"));
-    if (!isNativeWinMac) {
-      chips.push(statChip(cacheReady ? "Offline Android 15 Files: Ready" : "Step 2 Needed for Android 15: Prepare Offline Cache", cacheReady ? "ok" : "warn"));
-    }
-    if (winNet.applicable) {
-      chips.push(statChip(winNet.needs_fix ? "Windows Proxy/Firewall: Click 1-Click Fix in Mode" : "Windows Proxy/Firewall: Ready", winNet.needs_fix ? "warn" : "ok"));
-    }
-    if (p.disk_free_gb < minGb) {
-      chips.push(statChip(`Low Disk Space: ${p.disk_free_gb} GB free (need ${minGb}+ GB)`, "bad"));
-    }
-    if (p.live_usb) {
-      chips.push(statChip("Live USB (back up 8.0.0.zip before rebooting)", "warn"));
-    }
-  } else if (isNativeWinMac) {
-    const osLabel = pmode === "windows" ? "Native Windows Mode (Temp Root + USB)" : "Native macOS Mode (Temp Root + USB)";
-    chips = [
-      statChip(osLabel, "ok"),
-      statChip(p.adb_installed ? "ADB: Ready" : "ADB: Missing", p.adb_installed ? "ok" : "bad"),
-      statChip(p.fastboot_installed ? "Fastboot: Ready" : "Fastboot: Missing", p.fastboot_installed ? "ok" : "warn"),
-      statChip(p.mitmproxy_ok ? "mitmproxy 12.3+: Ready" : "mitmproxy 12.3+: Missing", p.mitmproxy_ok ? "ok" : "warn"),
-      statChip(p.exploit_repo ? "Temp Root Exploit: Ready" : "Temp Root Exploit: Missing", p.exploit_repo ? "ok" : "warn"),
-      ...(winNet.applicable ? [statChip(winNet.firewall_ok ? "Firewall 8080: Ready" : "Firewall 8080: Needs 1-Click Rule", winNet.firewall_ok ? "ok" : "warn")] : []),
-      statChip(`Free Disk: ${p.disk_free_gb} GB`, p.disk_free_gb >= minGb ? "ok" : "bad"),
-    ];
-  } else {
-    chips = [
-      ...(pmode === "wsl2" ? [statChip("Windows WSL2 Full Mode (LAN Proxy + Windows USB)", "ok")] : []),
-      ...(pmode === "wsl2" && winNet.applicable ? [
-        statChip(winNet.firewall_ok ? "Win Firewall 8080: Ready" : "Win Firewall 8080: Needs Rule", winNet.firewall_ok ? "ok" : "warn"),
-        ...(winNet.nat_mode ? [statChip(winNet.portproxy_ok ? "WSL NAT Port-Forward: Ready" : "WSL NAT Port-Forward: Needs 1-Click Fix", winNet.portproxy_ok ? "ok" : "warn")] : []),
-      ] : []),
-      statChip(p.qhen_serve ? (p.offline_airgapped ? "qhen_serve: Air-Gap Ready" : (p.offline_patched ? "qhen_serve: Rebuild Needed" : "qhen_serve: Needs Patch")) : "qhen_serve: Missing", p.offline_airgapped ? "ok" : (p.qhen_serve ? "warn" : "bad")),
-      statChip(p.exploit_repo ? "Exploit: Ready" : "Exploit: Missing", p.exploit_repo ? "ok" : "warn"),
-      statChip(p.adb_installed ? "ADB: Ready" : "ADB: Missing", p.adb_installed ? "ok" : "bad"),
-      ...(pmode === "wsl2" ? [
-        statChip(p.win_adb_installed ? "Win USB ADB: Ready" : "Win USB ADB: Missing", p.win_adb_installed ? "ok" : "warn"),
-        statChip(p.win_fastboot_installed ? "Win USB Fastboot: Ready" : "Win USB Fastboot: Missing", p.win_fastboot_installed ? "ok" : "warn"),
-      ] : [
-        statChip(p.fastboot_installed ? "Fastboot: Ready" : "Fastboot: Missing", p.fastboot_installed ? "ok" : "warn"),
-      ]),
-      statChip(p.mitmproxy_ok ? "mitmproxy: Ready" : "mitmproxy: Missing", p.mitmproxy_ok ? "ok" : "bad"),
-      statChip(p.e2fsprogs_ok ? "e2fsprogs: Ready" : "e2fsprogs: Missing", p.e2fsprogs_ok ? "ok" : "warn"),
-      ...(pmode === "linux" && !p.offline_airgapped ? [statChip(p.docker_installed ? "Docker: Ready" : "Docker: Fallback Only", p.docker_installed ? "ok" : "warn")] : []),
-      statChip(p.pup_cached ? "8.0.0.pup: Cached" : "8.0.0.pup: Missing", p.pup_cached ? "ok" : "warn"),
-      statChip(p.gsi_cached ? "Android 15 GSI: Cached" : "Android 15 GSI: Missing", p.gsi_cached ? "ok" : "warn"),
-      statChip(p.decrypted_zip ? `8.0.0.zip: Ready${p.decrypted_zip_mb ? " (" + Math.round(p.decrypted_zip_mb) + " MB)" : ""}` : "8.0.0.zip: Not Yet", p.decrypted_zip ? "ok" : "warn"),
-      ...(p.live_usb ? [statChip("Live USB (RAM: back up 8.0.0.zip!)", "warn")] : []),
-      ...(pmode === "linux" ? [statChip(p.ap_capable === true ? "Wi-Fi AP: Supported" : (p.ap_capable === false ? "Wi-Fi AP: Unsupported" : "Wi-Fi AP: Unknown"), p.ap_capable === true ? "ok" : "warn")] : []),
-      statChip(`Free Disk: ${p.disk_free_gb} GB`, p.disk_free_gb >= minGb ? "ok" : "bad"),
-    ];
-  }
-  document.getElementById("preflightPills").innerHTML = chips.join("");
-}
-
-let uiModeInitialized = false;
-
 async function refreshPreflight(userClicked=false) {
   try {
     preflight = await api("/api/preflight");
-    if (!uiModeInitialized) {
-      uiModeInitialized = true;
-      let savedMode = preflight.ui_mode || "simple";
-      try {
-        const ls = localStorage.getItem("portall_ui_mode");
-        if (ls === "simple" || ls === "advanced") savedMode = ls;
-      } catch {}
-      currentUiMode = savedMode;
-      applyUiMode(false);
-    }
     if (userClicked) {
       const now = new Date();
       lastCheckedAt = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
@@ -7483,19 +5736,51 @@ async function refreshPreflight(userClicked=false) {
     const p = preflight;
     const pmode = p.platform_mode || "linux";
     const isNativeWinMac = (pmode === "windows" || pmode === "macos");
+    const minGb = p.min_disk_gb || 10;
     document.getElementById("workDirLabel").textContent = "Workspace: " + p.work_dir;
     const apkDirEl = document.getElementById("apkDirLabel");
     if (apkDirEl && p.apk_dir) apkDirEl.innerHTML = `(saved in <code>${esc(p.apk_dir)}</code>)`;
 
-    renderPreflightPills();
-    if (pmode === "macos") {
+    let chips = [];
+    if (isNativeWinMac) {
+      const osLabel = pmode === "windows" ? "Native Windows Mode (USB Tools)" : "Native macOS Mode (USB Tools)";
+      chips = [
+        statChip(osLabel, "ok"),
+        statChip(p.adb_installed ? "ADB: Ready" : "ADB: Missing", p.adb_installed ? "ok" : "bad"),
+        statChip(p.fastboot_installed ? "Fastboot: Ready" : "Fastboot: Missing", p.fastboot_installed ? "ok" : "warn"),
+        statChip(`Free Disk: ${p.disk_free_gb} GB`, p.disk_free_gb >= minGb ? "ok" : "bad"),
+      ];
+    } else {
+      chips = [
+        ...(pmode === "wsl2" ? [statChip("Windows 11 + WSL2 Mode (LAN Proxy + Windows USB)", "ok")] : []),
+        ...(pmode === "wsl2" && p.wsl_nat_mode ? [statChip("WSL2 NAT Mode — Enable Mirrored Networking", "warn")] : []),
+        statChip(p.qhen_serve ? (p.offline_airgapped ? "qhen_serve: Air-Gap Ready" : (p.offline_patched ? "qhen_serve: Rebuild Needed" : "qhen_serve: Needs Patch")) : "qhen_serve: Missing", p.offline_airgapped ? "ok" : (p.qhen_serve ? "warn" : "bad")),
+        statChip(p.exploit_repo ? "Exploit: Ready" : "Exploit: Missing", p.exploit_repo ? "ok" : "warn"),
+        statChip(p.adb_installed ? "ADB: Ready" : "ADB: Missing", p.adb_installed ? "ok" : "bad"),
+        ...(pmode === "wsl2" ? [
+          statChip(p.win_adb_installed ? "Win USB ADB: Ready" : "Win USB ADB: Missing", p.win_adb_installed ? "ok" : "warn"),
+          statChip(p.win_fastboot_installed ? "Win USB Fastboot: Ready" : "Win USB Fastboot: Missing", p.win_fastboot_installed ? "ok" : "warn"),
+        ] : [
+          statChip(p.fastboot_installed ? "Fastboot: Ready" : "Fastboot: Missing", p.fastboot_installed ? "ok" : "warn"),
+        ]),
+        statChip(p.mitmproxy_ok ? "mitmproxy: Ready" : "mitmproxy: Missing", p.mitmproxy_ok ? "ok" : "bad"),
+        statChip(p.e2fsprogs_ok ? "e2fsprogs: Ready" : "e2fsprogs: Missing", p.e2fsprogs_ok ? "ok" : "warn"),
+        ...(pmode === "linux" && !p.offline_airgapped ? [statChip(p.docker_installed ? "Docker: Ready" : "Docker: Fallback Only", p.docker_installed ? "ok" : "warn")] : []),
+        statChip(p.pup_cached ? "8.0.0.pup: Cached" : "8.0.0.pup: Missing", p.pup_cached ? "ok" : "warn"),
+        statChip(p.gsi_cached ? "Android 15 GSI: Cached" : "Android 15 GSI: Missing", p.gsi_cached ? "ok" : "warn"),
+        statChip(p.decrypted_zip ? `8.0.0.zip: Ready${p.decrypted_zip_mb ? " (" + Math.round(p.decrypted_zip_mb) + " MB)" : ""}` : "8.0.0.zip: Not Yet", p.decrypted_zip ? "ok" : "warn"),
+        ...(p.live_usb ? [statChip("Live USB (RAM — back up 8.0.0.zip!)", "warn")] : []),
+        ...(pmode === "linux" ? [statChip(p.ap_capable === true ? "Wi-Fi AP: Supported" : (p.ap_capable === false ? "Wi-Fi AP: Unsupported" : "Wi-Fi AP: Unknown"), p.ap_capable === true ? "ok" : "warn")] : []),
+        statChip(`Free Disk: ${p.disk_free_gb} GB`, p.disk_free_gb >= minGb ? "ok" : "bad"),
+      ];
+    }
+    document.getElementById("preflightPills").innerHTML = chips.join("");
+    if (pmode === "wsl2") {
       optUseProxy = true;
     }
 
     const btnPrep = document.getElementById("btnPrepareCache");
     if (btnPrep) btnPrep.classList.toggle("hidden", isNativeWinMac);
-    const btnDesk = document.getElementById("btnDesktopShortcut");
-    if (btnDesk) btnDesk.classList.toggle("hidden", !p.desktop_shortcut_supported);
     const btnUpd = document.getElementById("btnUpdateUpstream");
     if (btnUpd) btnUpd.classList.toggle("hidden", isNativeWinMac || !p.qhen_dir);
     const btnBkp = document.getElementById("btnBackupZip");
@@ -7761,7 +6046,7 @@ function syncPrepButtons() {
   const isNativeWinMac = (pmode === "windows" || pmode === "macos");
   const ui = p.ui_meta || {};
   const setupReady = isNativeWinMac
-    ? !!(p.adb_installed && p.fastboot_installed && p.mitmproxy_ok && p.exploit_repo)
+    ? !!(p.adb_installed && p.fastboot_installed)
     : (pmode === "wsl2"
       ? !!(p.offline_airgapped && p.exploit_repo && p.adb_installed && p.win_adb_installed && p.win_fastboot_installed && p.mitmproxy_ok && p.e2fsprogs_ok)
       : !!(p.offline_airgapped && p.exploit_repo && p.adb_installed && p.fastboot_installed && p.mitmproxy_ok && p.e2fsprogs_ok));
@@ -7811,10 +6096,10 @@ function syncPrepButtons() {
   const btnRef = document.getElementById("btnRefreshChecks");
   if (btnRef) {
     if (lastCheckedAt) {
-      btnRef.className = "small sage adv-only";
+      btnRef.className = "small sage";
       btnRef.textContent = `✓ ${t("btn_checked_short")} (${lastCheckedAt})`;
     } else {
-      btnRef.className = "secondary small adv-only";
+      btnRef.className = "secondary small";
       btnRef.textContent = t("btn_refresh");
     }
   }
@@ -7822,11 +6107,6 @@ function syncPrepButtons() {
 
 const I18N = {
   en: {
-    ui_simple: "Simple",
-    ui_advanced: "Advanced",
-    show_log: "Show Technical Log",
-    hide_log: "Hide Technical Log",
-    save_downloads: "Save to Downloads",
     subtitle: "Offline-capable PlayStation Portal wizard",
     return_session: "Return to Active Session →",
     what_you_need: "What You Need:",
@@ -7835,8 +6115,8 @@ const I18N = {
     btn_setup_ready: "✓ 1. Linux Setup Ready",
     btn_setup_wsl: "1. First-Time WSL2 Setup (~1–2m)",
     btn_setup_wsl_ready: "✓ 1. WSL2 Setup Ready",
-    btn_setup_native: "1. First-Time Setup (~1m)",
-    btn_setup_native_ready: "✓ 1. Setup Ready",
+    btn_setup_native: "1. First-Time Setup (~30s)",
+    btn_setup_native_ready: "✓ 1. Platform-Tools Ready",
     btn_cache: "2. Prepare Offline Cache (~3–6m)",
     btn_cache_ready: "✓ 2. Offline Cache Ready",
     btn_update_upstream: "Update Upstream",
@@ -7882,15 +6162,10 @@ const I18N = {
     live_log: "Live Activity Log",
     copy_log: "Copy Log",
     save_log: "Save Log",
-    disclaimer: "<strong>Disclaimer:</strong> Unofficial community tool, not affiliated with Sony or PlayStation. Provided as-is. Unlocking or flashing firmware risks data loss or bricking (128 GB models are unsupported and will brick). No Sony firmware or paid APKs are bundled; all files download directly from their original authors. Items marked <strong>Untested</strong> have not yet been verified end-to-end on real hardware.",
+    disclaimer: "<strong>Disclaimer:</strong> Unofficial community tool, not affiliated with Sony or PlayStation. Provided as-is &mdash; unlocking or flashing firmware risks data loss or bricking (128 GB models are unsupported and will brick). No Sony firmware or paid APKs are bundled; all files download directly from their original authors. Items marked <strong>Untested</strong> have not yet been verified end-to-end on real hardware.",
     needs_list: "<li>Original 16 GB Portal (<code>CFI-Y1000 / 1001 / 1016</code>) on firmware <strong>7.3.0 or earlier</strong></li><li>At least <strong>60% battery</strong> for Permanent Unlock</li><li><strong>~10 GB free disk space</strong> and a Wi-Fi card with AP mode (or same-LAN HTTP Proxy)</li><li>Data-capable <strong>USB-C cable</strong> for Android 15 sideload &amp; USB tools</li>",
   },
   ja: {
-    ui_simple: "かんたん",
-    ui_advanced: "詳細",
-    show_log: "詳細ログを表示",
-    hide_log: "詳細ログを隠す",
-    save_downloads: "ダウンロードに保存",
     subtitle: "オフライン対応 PlayStation Portal ウィザード",
     return_session: "実行中のセッションに戻る →",
     what_you_need: "必要なもの:",
@@ -7950,11 +6225,6 @@ const I18N = {
     needs_list: "<li>初期16 GB Portal (<code>CFI-Y1000 / 1001 / 1016</code>) ファームウェア <strong>7.3.0以下</strong></li><li>永久アンロックには<strong>バッテリー60%以上</strong>が必要</li><li><strong>空き容量10 GB以上</strong>とAPモード対応Wi-Fi（または同一LANプロキシ）</li><li>Android 15導入・USBツール用の<strong>データ転送対応USB-Cケーブル</strong></li>",
   },
   es: {
-    ui_simple: "Simple",
-    ui_advanced: "Avanzado",
-    show_log: "Ver registro técnico",
-    hide_log: "Ocultar registro",
-    save_downloads: "Guardar en Descargas",
     subtitle: "Asistente local offline para PlayStation Portal",
     return_session: "Volver a la sesión activa →",
     what_you_need: "Qué necesitas:",
@@ -8014,11 +6284,6 @@ const I18N = {
     needs_list: "<li>Portal original de 16 GB (<code>CFI-Y1000 / 1001 / 1016</code>) en firmware <strong>7.3.0 o anterior</strong></li><li>Al menos <strong>60% de batería</strong> para el desbloqueo permanente</li><li><strong>~10 GB libres en disco</strong> y Wi-Fi con modo AP (o Proxy HTTP en la misma red)</li><li>Cable <strong>USB-C de datos</strong> para sideload y herramientas Android 15</li>",
   },
   fr: {
-    ui_simple: "Simple",
-    ui_advanced: "Avancé",
-    show_log: "Afficher le journal technique",
-    hide_log: "Masquer le journal",
-    save_downloads: "Enregistrer dans Téléchargements",
     subtitle: "Assistant local hors-ligne pour PlayStation Portal",
     return_session: "Revenir à la session active →",
     what_you_need: "Prérequis :",
@@ -8078,11 +6343,6 @@ const I18N = {
     needs_list: "<li>Portal 16 Go d'origine (<code>CFI-Y1000 / 1001 / 1016</code>) en firmware <strong>7.3.0 ou antérieur</strong></li><li>Au moins <strong>60 % de batterie</strong> pour le déverrouillage permanent</li><li><strong>~10 Go d'espace libre</strong> et carte Wi-Fi avec mode AP (ou Proxy HTTP LAN)</li><li>Câble <strong>USB-C de données</strong> pour le sideload et les outils Android 15</li>",
   },
   vi: {
-    ui_simple: "Cơ bản",
-    ui_advanced: "Nâng cao",
-    show_log: "Hiện nhật ký kỹ thuật",
-    hide_log: "Ẩn nhật ký",
-    save_downloads: "Lưu vào Downloads",
     subtitle: "Trình hỗ trợ PlayStation Portal chạy offline",
     return_session: "Quay lại phiên đang chạy →",
     what_you_need: "Cần chuẩn bị:",
@@ -8142,11 +6402,6 @@ const I18N = {
     needs_list: "<li>PlayStation Portal bản 16 GB đời đầu (<code>CFI-Y1000 / 1001 / 1016</code>) ở firmware <strong>7.3.0 trở xuống</strong></li><li>Pin tối thiểu <strong>60%</strong> khi mở khóa vĩnh viễn</li><li>Trống khoảng <strong>10 GB ổ cứng</strong> và card Wi-Fi hỗ trợ chế độ AP (hoặc Proxy HTTP cùng mạng LAN)</li><li>Cáp <strong>USB-C truyền dữ liệu</strong> cho sideload &amp; công cụ Android 15</li>",
   },
   zh: {
-    ui_simple: "简洁",
-    ui_advanced: "高级",
-    show_log: "显示技术日志",
-    hide_log: "隐藏技术日志",
-    save_downloads: "保存到下载文件夹",
     subtitle: "支持离线的 PlayStation Portal 本地向导",
     return_session: "返回当前任务 →",
     what_you_need: "准备条件：",
@@ -8226,7 +6481,6 @@ function applyI18n() {
     const key = el.getAttribute("data-i18n-html");
     if (key) el.innerHTML = t(key);
   });
-  applyUiMode(false);
   if (preflight) {
     syncPrepButtons();
   }
@@ -8301,7 +6555,7 @@ async function pollState() {
     document.getElementById("resumeSessionWrap").classList.toggle("hidden", !active);
 
     document.getElementById("sessTitle").textContent = s.mode_title || "Active Session";
-    document.getElementById("sessEstimate").textContent = "Est. " + (s.mode_estimate || "...");
+    document.getElementById("sessEstimate").textContent = "Est. " + (s.mode_estimate || "--");
     document.getElementById("sessElapsed").textContent = "Elapsed: " + fmtElapsed(s.elapsed_sec || 0);
     document.getElementById("sessRisk").textContent = s.mode_risk || "";
 
@@ -8350,10 +6604,6 @@ async function pollState() {
     b.className = "banner " + (s.banner.tone || "info");
     document.getElementById("bannerTitle").textContent = s.banner.title;
     document.getElementById("bannerMsg").textContent = s.banner.message;
-    if (s.status === "error" && currentUiMode !== "advanced" && !logExpandedSimple) {
-      logExpandedSimple = true;
-      applyUiMode(false);
-    }
 
     const pCard = document.getElementById("proxyCheatCard");
     if (pCard) {
@@ -8368,12 +6618,6 @@ async function pollState() {
         document.getElementById("pcSec").textContent = wi.connected_wifi && wi.security
           ? wi.security
           : "WPA2-PSK (your router's Wi-Fi security)";
-        const pwdEl = document.getElementById("pcPwdInfo");
-        if (pwdEl) {
-          pwdEl.textContent = wi.is_win_hotspot
-            ? "Your Windows Mobile Hotspot password • IP & DNS: Automatic"
-            : "Your Wi-Fi password • IP & DNS: Automatic";
-        }
         document.getElementById("pcHostIp").textContent = pHost || s.proxy_addr;
         document.getElementById("pcPort").textContent = pPort || "8080";
       }
@@ -8598,21 +6842,6 @@ class WizardHandler(BaseHTTPRequestHandler):
             if parsed.path == "/api/first_setup":
                 ENGINE.start_first_time_setup_async()
                 self._send_json(200, {"ok": True})
-            elif parsed.path == "/api/ui_mode":
-                mode_val = (body.get("ui_mode") or "simple").strip().lower()
-                if mode_val not in ("simple", "advanced"):
-                    raise RuntimeError("ui_mode must be 'simple' or 'advanced'.")
-                save_ui_meta_key("ui_mode", mode_val)
-                self._send_json(200, {"ok": True, "ui_mode": mode_val})
-            elif parsed.path == "/api/win_configure_network":
-                win_net = trigger_windows_network_fix()
-                self._send_json(200, {"ok": True, "win_net": win_net})
-            elif parsed.path == "/api/create_desktop_shortcut":
-                sc_path = create_windows_desktop_shortcut()
-                self._send_json(200, {"ok": True, "path": str(sc_path)})
-            elif parsed.path == "/api/save_log_downloads":
-                saved = ENGINE.save_log_to_downloads()
-                self._send_json(200, {"ok": True, "path": str(saved)})
             elif parsed.path == "/api/update_upstream":
                 ENGINE.start_update_upstream_async()
                 self._send_json(200, {"ok": True})
@@ -8700,7 +6929,7 @@ def start_sudo_keepalive():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="PortALL: PlayStation Portal Local Web Wizard")
+    parser = argparse.ArgumentParser(description="PortALL — PlayStation Portal Local Web Wizard")
     parser.add_argument("--port", type=int, default=8765, help="Localhost port (default: 8765)")
     parser.add_argument(
         "--work-dir",
@@ -8745,30 +6974,15 @@ def main():
     print("Press Ctrl+C in this terminal to shut down.\n")
     if not args.no_browser:
         def _open_browser():
-            if pmode in ("windows", "wsl2") or sys.platform in ("cygwin", "msys"):
-                edge_cands = [
-                    shutil.which("msedge.exe"),
-                    "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-                    "/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe",
-                    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-                    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
-                ]
-                edge = next((c for c in edge_cands if c and os.path.exists(c)), None)
-                if edge:
-                    try:
-                        subprocess.Popen([edge, f"--app={url}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        return
-                    except Exception:
-                        pass
-                if pmode == "wsl2" or sys.platform in ("cygwin", "msys"):
-                    exp = (
-                        shutil.which("explorer.exe")
-                        or ("/mnt/c/Windows/explorer.exe" if os.path.exists("/mnt/c/Windows/explorer.exe") else None)
-                        or ("/c/Windows/explorer.exe" if os.path.exists("/c/Windows/explorer.exe") else None)
-                    )
-                    if exp:
-                        subprocess.Popen([exp, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        return
+            if pmode == "wsl2" or sys.platform in ("cygwin", "msys"):
+                exp = (
+                    shutil.which("explorer.exe")
+                    or ("/mnt/c/Windows/explorer.exe" if os.path.exists("/mnt/c/Windows/explorer.exe") else None)
+                    or ("/c/Windows/explorer.exe" if os.path.exists("/c/Windows/explorer.exe") else None)
+                )
+                if exp:
+                    subprocess.Popen([exp, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return
             webbrowser.open(url)
         threading.Timer(0.6, _open_browser).start()
     server.serve_forever()

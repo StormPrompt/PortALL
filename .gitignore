@@ -1,7 +1,3 @@
-# Keep public repo minimal: only portall.py, README.md, LICENSE, .gitignore
-AGENTS.md
-tests/
-
 # Python cache
 __pycache__/
 *.pyc
