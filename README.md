@@ -115,8 +115,7 @@ If you want Linux's 1-tap open `PortALL` hotspot (no password or proxy typing on
 1. Flash [Linux Mint 27 Cinnamon](https://linuxmint.com/download.php) (16 GB+ RAM) or **Xfce** (8 GB RAM) to a **32 GB USB stick** with [Rufus](https://rufus.ie/) (set **Persistent partition size** to **16 GB** if doing Permanent Unlock, or use PortALL's **Backup 8.0.0.zip** button before rebooting).
 2. Connect to Wi-Fi or Ethernet, open Terminal, run the Linux Quick Start command above, and follow Guided Mode.
 
-> [!WARNING]
-> **Windows 11 Secure Boot & BitLocker (Live USB only):**
+> **Warning: Windows 11 Secure Boot & BitLocker (Live USB only):**
 > Many Windows 11 laptops require **Allow Microsoft 3rd Party UEFI CA = Enabled** in BIOS Secure Boot settings to boot a Linux USB. Back up your BitLocker recovery key at `account.microsoft.com/devices/recoverykey` first, or skip Live USBs and use `Start-PortALL.cmd` on Windows.
 
 </details>
