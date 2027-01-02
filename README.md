@@ -1,46 +1,61 @@
 # PortALL
 
+**Everything for your PlayStation Portal in one place.**
+
 [![Release](https://img.shields.io/github/v/release/StormPrompt/PortALL?style=flat&color=007ec6)](https://github.com/StormPrompt/PortALL/releases/latest)
 [![Stars](https://img.shields.io/github/stars/StormPrompt/PortALL?style=flat&color=007ec6)](https://github.com/StormPrompt/PortALL/stargazers)
 [![Downloads](https://img.shields.io/github/downloads/StormPrompt/PortALL/total?style=flat&color=007ec6)](https://github.com/StormPrompt/PortALL/releases)
 [![License: MIT](https://img.shields.io/github/license/StormPrompt/PortALL?style=flat&color=007ec6)](LICENSE)
 ![Python 3](https://img.shields.io/badge/Python-3%20(Zero%20Deps)-007ec6?style=flat)
-![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%2011%20WSL2%20%7C%20Win%2FMac%20USB-007ec6?style=flat)
+![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20Linux%20%7C%20macOS-007ec6?style=flat)
 
-Single-file Python 3 local web wizard (`http://127.0.0.1:8765`, zero pip dependencies) for PlayStation Portal (`Q-HEN`, `qLiteOut`-style Temporary Root, and optional `qRemoteLan`).
+<p align="center">
+  <img src="assets/demo.gif" alt="PortALL Guided Mode walkthrough" width="100%">
+</p>
 
-PortALL wraps [TheOfficialFloW/Q-HEN](https://github.com/TheOfficialFloW/Q-HEN) and [milh0usec/psportal-6.0.0-root](https://github.com/milh0usec/psportal-6.0.0-root) in a local browser UI with an offline air-gapped Wi-Fi hotspot, a hardware and battery Safety Gate, a free open-source app catalog, post-unlock USB tools, and a 6-language interface (`EN / JA / ES / FR / VI / ZH`).
+## What is PortALL?
 
-> [!CAUTION]
-> - **Disclaimer:** Unofficial community tool, not affiliated with Sony or PlayStation. Use at your own risk. Unlocking or flashing firmware can cause data loss, void your warranty, or permanently brick the device.
-> - **Supported hardware ONLY:** Original **16 GB** PlayStation Portal (`CFI-Y1000`, `CFI-Y1001`, `CFI-Y1016`) on stock firmware **`6.0.0` to `7.3.0`**. Factory units below `6.0.0` must update to `6.0.0` through Q-HEN's proxy first (never connect them to normal Wi-Fi).
-> - **128 GB models (`CFI-Y2100`, `CFI-Y2105`, `CFIJ-18100`) are NOT supported and will brick.** PortALL checks the model at the Safety Gate and blocks them automatically.
-> - **Nothing bundled or re-hosted:** No Sony firmware, keys, or paid APKs are included. All upstream binaries, firmware, GSIs, and open-source APKs download straight from their original authors.
-> - **Note on development:** PortALL's wrapper code, UI, and docs were written with LLM assistance and checked with a 34-test local simulator plus live hardware tests on a Linux Mint 27 Live USB and Windows 11 Pro (Native + WSL2 Ubuntu 24.04 on a `7.3.0` Portal). All actual exploits, unlock binaries, and Android 15 GSI tools come straight from upstream [Q-HEN](https://github.com/TheOfficialFloW/Q-HEN) (SHA-256 verified) and [psportal-6.0.0-root](https://github.com/milh0usec/psportal-6.0.0-root).
+Out of the box, a PlayStation Portal only streams from your PS5. **PortALL** is a free PC app that unlocks it step by step:
 
----
+- **Try apps safely (zero risk):** Run launchers, streaming apps, and emulators right on stock software. Rebooting puts everything back to normal.
+- **Install full Android 15:** Replace Sony's locked system permanently, with automatic model, battery, and safety checks before anything changes.
+- **Built-in offline hotspot:** Keeps Sony from sneaking in a blocking `8.0.0+` update while you work. No extra router needed.
+- **Beginner-friendly:** Starts with 3 quick questions, interactive **Preview Steps**, and **6 languages** (`EN / JA / ES / FR / VI / ZH`).
+
+## Will My Portal Work?
+
+- **Model:** Original **16 GB** (`CFI-Y1000`, `CFI-Y1001`, or `CFI-Y1016`). Newer **128 GB** models (`CFI-Y2100`, `CFI-Y2105`, `CFIJ-18100`) are **not supported** and are blocked automatically.
+- **Software:** **`7.3.0` or earlier** (*Settings > System > System Software > Device Information*). **`8.0.0+`** does **not** work yet.
+- **PC:** **Windows 10/11**, **Linux**, or **macOS** *(macOS supports Temporary Root & USB tools)*.
+
+> [!IMPORTANT]
+> - **Keep a powered-off Portal offline first:** If home Wi-Fi is saved, turn off your router (or walk out of range) before powering on, then forget saved Wi-Fi networks under **Settings > Network** so Sony cannot auto-update to `8.0.0+`.
+> - **Unofficial community tool (use at your own risk):** Not affiliated with Sony or PlayStation. Permanent Unlock or flashing firmware risks data loss or bricking. Read [Safety & Brick Warnings](#safety--brick-warnings) before doing anything permanent.
 
 ## Quick Start
 
-On Linux (Ubuntu, Linux Mint, Debian, Pop!_OS):
+### Windows 10 & 11 (Double-Click)
+1. Download **[Start-PortALL.cmd](https://github.com/StormPrompt/PortALL/releases/latest/download/Start-PortALL.cmd)** (downloads `portall.py` automatically).
+2. Double-click it and choose **`[1] Quick Mode`** (try apps safely, no Linux or reboot) or **`[2] Full Mode`** (Android 15 & all tools via WSL2).
+3. Follow the Guided steps on screen. *(Pause VPNs like Tailscale before starting the hotspot.)*
 
+### Linux (Ubuntu, Linux Mint, Debian, Pop!_OS, or Live USB)
 ```bash
 wget -O portall.py https://raw.githubusercontent.com/StormPrompt/PortALL/main/portall.py && python3 portall.py
 ```
+Opens at `http://127.0.0.1:8765`, hosts a 1-tap open offline `PortALL` hotspot, and restores your regular Wi-Fi automatically on stop.
 
-*(Or clone the repo: `git clone https://github.com/StormPrompt/PortALL && cd PortALL && python3 portall.py`)*
-
-1. PortALL opens at `http://127.0.0.1:8765`.
-2. Click **`1. First-Time Linux Setup (~1-2m)`** while online. This installs host tools (`adb`, `fastboot`, `mitmproxy 12.3.1`, `e2fsprogs`, `dnsmasq-base`, etc.), downloads the SHA-256 verified `Q-HEN.zip`, applies the offline air-gap patch, and compiles only `qhen_serve` locally.
-3. Click **`2. Prepare Offline Cache (~3-6m)`** while online to save Sony `8.0.0.pup` and Google's Android 15 GSI locally so you can run the unlock offline.
-4. Pick a mode or tool and follow the on-screen steps.
-
-> **On Windows 11?** You can run PortALL right inside **[WSL2 Ubuntu 24.04](#windows-11-wsl2-full-mode-no-reboot)** (full unlock + automatic Windows USB bridging, no Live USB reboot needed), run **Native Windows/macOS** for USB tools (`Install Apps`, `Play Protect`, `Extra Storage`), or boot a **[Linux Mint 27 Live USB](#linux-mint-27-live-usb-offline-wi-fi-ap)** for the 100% offline Wi-Fi hotspot.
+### macOS (Temporary Root & USB Tools)
+```bash
+curl -fsSL -o portall.py https://raw.githubusercontent.com/StormPrompt/PortALL/main/portall.py && python3 portall.py
+```
+Runs Native macOS Temporary Root & Android 15 USB tools. For Permanent Android 15 on Mac, see the Linux Live USB guide below.
 
 <details>
-<summary><strong>CLI Flags</strong></summary>
+<summary><strong>CLI Flags &amp; Manual Launch</strong></summary>
 
 ```bash
+git clone https://github.com/StormPrompt/PortALL && cd PortALL
 python3 portall.py --help
 python3 portall.py --no-sudo                  # UI preview / LAN Proxy mode without sudo
 python3 portall.py --iface wlp0s20f3          # Pin a specific Wi-Fi interface for qhen_serve
@@ -54,124 +69,107 @@ python3 portall.py --port 8765 --no-browser   # Custom port / don't auto-open br
 
 ## Screenshots
 
-![PortALL Home](assets/home.png)
-
-<details>
-<summary><strong>More screenshots: Permanent Unlock Configure &amp; Free App Catalog</strong></summary>
-
-#### Permanent Unlock (Offline Air-Gap AP / LAN Proxy + Readiness & Brick Warnings)
-![PortALL Permanent Unlock Configure](assets/unlock-config.png)
-
-#### Free & Open-Source App Catalog (Direct Author Releases + Storage Budget)
-![PortALL Install Apps](assets/install-apps.png)
-
-</details>
+| Guided 3-Step Launchpad | Interactive Preview (Safety Gate) |
+| :---: | :---: |
+| ![Guided Launchpad](assets/home.png) | ![Interactive Preview](assets/preview.png) |
+| **11 Free Open-Source Apps + Budget Bar** | **Permanent Unlock (Advanced View)** |
+| ![Free App Catalog](assets/install-apps.png) | ![Permanent Unlock Configure](assets/unlock-config.png) |
 
 ---
 
 ## Modes & Tools
 
-| Feature | Type | Status | Summary |
+| Mode / Tool | Works On | Status | What It Does |
 | :--- | :--- | :--- | :--- |
-| **Safe Update to 6.0.0** | Stock `<6.0.0` • Online Proxy | **Untested** | Optional first step for factory Portals below `6.0.0` (skip if already `6.0.0-7.3.0`). Runs `qhen_serve` online (`--proxy` recommended, or Wi-Fi AP) capped at `6.0.0` while blocking `8.0.0+` and checking for `Fetching info.json` before you tap Download. |
-| **Temporary Root** | Stock `6.0.0-7.3.0` • RAM-Only | **Tested** | RAM-only root over offline `PortALL` Wi-Fi AP (or LAN Proxy). Restores internal DualSense USB hub (`hubPowerCtrl=0`), includes a Wi-Fi APK installer/launcher and optional [qRemoteLan](https://github.com/hydraxis0/qRemoteLan) support. Reverts on reboot. |
-| **Permanent Unlock** | Stock `6.0.0-7.3.0` • Bootloader | **Untested*** | Offline `8.0.0.pup` decrypt via `adb reverse`, model and battery (`>=60%`) checks plus `qhen_unlock --dry-run` at the mandatory Step 7 Safety Gate, bootloader unlock, Android 15 GSI build, and USB Recovery sideload. |
-| **Install Apps** | Android 15 • USB | **Untested** | Batch-install free open-source Remote Play clients and Portal tools (Portal Launcher, PS Portal Console [Chinese UI only], PeaSyo, Chiaki-ng Android Extended, PS5Upload, Moonlight, Artemis, Better xCloud, F-Droid, Obtainium) or local `.apk` files with update detection and a storage budget bar (`~6.3 GB`, or `~8.8 GB` with `/sdcard/Extra`). |
-| **Update Android 15** | Android 15 • USB | **Untested** | **Fastbootd Quick Update** (`--gsi --images`, flashes only `system` and `vbmeta_system`, keeps `/sdcard/Extra` and user data) or **Full Recovery OTA** (`--gsi --no-wipe`). |
-| **Revert to Stock Firmware** | Android 15 • USB | **Untested** | Builds a signed Sony `8.0.0` stock OTA (`--stock` only, keeps Q-HEN unlock/recovery and never exposes `--unpatched`). |
-| **Play Protect Certification** | Android 15 • USB | **Untested** | Reads your decimal GSF Android ID from `Checkin.xml`, pauses while you submit it to `google.com/android/uncertified/`, then triggers GMS check-in and clears old compliance caches. |
-| **Extra Storage** | Android 15 • USB `fastbootd` | **Untested** | Calculates 1 MiB-aligned unused space in `super` (keeping a 256 MiB reserve), creates/formats/mounts `/sdcard/Extra` (+~2.5 GB), or removes it cleanly. |
+| **Try Apps Safely (Temporary Root)** | Stock `6.0.0-7.3.0` | **Tested** | Run Portal Launcher, streaming apps, and emulators with zero brick risk. Reverts on reboot. |
+| **Install Android 15 (Permanent)** | Stock `6.0.0-7.3.0` | **Untested*** | Unlocks your Portal offline and installs full Android 15 after a mandatory Step 7 Safety Gate. |
+| **Safe Update to 6.0.0** | Stock `<6.0.0` only | **Untested** | Updates older Portals below `6.0.0` safely to `6.0.0` while blocking `8.0.0+`. |
+| **Install Apps** | Android 15 (USB) | **Untested** | Batch-install 11 curated free open-source apps or your own `.apk` files with a storage tracker. |
+| **Update Android 15** | Android 15 (USB) | **Untested** | Update to newer Q-HEN / Android 15 builds without wiping your apps or saved data. |
+| **Revert to Stock Firmware** | Android 15 (USB) | **Untested** | Return an unlocked Portal to Sony's signed `8.0.0` software while keeping recovery intact. |
+| **Play Protect Certification** | Android 15 (USB) | **Untested** | Fixes the "device is not certified" Google Play Store message in one guided step. |
+| **Extra Storage** | Android 15 (USB) | **Untested** | Unlocks ~`+2.5 GB` of bonus internal storage (`/sdcard/Extra`) for extra apps and games. |
 
-<sub>*Permanent Unlock has been tested on real hardware through offline `adb reverse` decrypt, `qhen_unlock --install --dry-run`, and **Cancel Safely** at the Step 7 Safety Gate. Full unlock and sideload stay marked `Untested` until verified end-to-end.</sub>
-
----
-
-## Requirements
-
-- **Linux `x86_64`** (Linux Mint 27, Ubuntu 24.04 to 26.04 LTS, Debian, Pop!_OS, or a **Linux Mint 27 Live USB**), **Windows 11 + WSL2 Ubuntu 24.04** (Full Mode via LAN Proxy + Windows USB), or **Native Windows / macOS** (USB tools only: Install Apps, Play Protect, Extra Storage).
-- **Python 3** (standard library only, no `pip` packages needed for PortALL itself).
-- **~10 GB free disk space** (for cached `8.0.0.pup`, Android 15 GSI, and OTA builds).
-- **Wi-Fi adapter with AP mode** (recommended on Linux for the offline `PortALL` hotspot), or same-LAN Wi-Fi using **LAN HTTP Proxy (`--proxy`)** (default on Windows 11 WSL2).
-- **Data-capable USB-C cable** for Android 15 sideloading and USB tools.
-- **At least 60% battery** on the Portal before Permanent Unlock (plug in if close).
+<sub>*Permanent Unlock has been hardware-tested on a stock `7.3.0` Portal through offline firmware decryption, read-only dry-run verification, and **Cancel Safely** at Step 7 on both Linux Mint and Windows 11 WSL2. Full unlock and USB tools stay marked `Untested` until verified end-to-end (PortALL includes a **Report Success on GitHub** button when a tool finishes).</sub>
 
 ---
 
-## Windows & macOS Users
+## Guides, FAQ & Technical Details
 
-PortALL now gives Windows and macOS users three clean ways to run, depending on what you need:
+<details>
+<summary><strong>Requirements &amp; Disk Space</strong></summary>
 
-### Native Windows / macOS (USB Tools Only, Zero WSL)
-Already unlocked on Android 15 and just want to install apps, certify Play Protect, or add `/sdcard/Extra`? Run straight in PowerShell or macOS Terminal:
+- **OS:** Windows 10/11 (`Start-PortALL.cmd`), Linux `x86_64` (Ubuntu 24.04–26.04, Linux Mint 27, Debian, Pop!_OS, or Live USB), or macOS (Temporary Root + USB tools).
+- **Python 3:** Standard library only, zero pip packages (`Start-PortALL.cmd` can auto-install Python via `winget` on Windows).
+- **Free disk space:** ~200 MB for Temporary Root, or ~10 GB for Permanent Android 15 offline files.
+- **Wi-Fi on your PC:** Needed for PortALL's built-in offline `PortALL` hotspot (or use same-network LAN Proxy).
+- **USB-C & Battery:** Data-capable USB-C cable and **60%+ Portal battery** for Permanent Android 15 and USB tools.
 
-```powershell
-curl.exe -L -o portall.py https://raw.githubusercontent.com/StormPrompt/PortALL/main/portall.py
-python portall.py
-```
+</details>
 
-*(If Python 3 isn't installed on Windows yet, run `winget install Python.Python.3.13` once and reopen PowerShell.)*
+<details>
+<summary><strong>Linux Mint 27 Live USB (Optional 1-Tap Open Hotspot)</strong></summary>
 
-Click **`1. First-Time Setup (~30s)`** and PortALL downloads official Google Platform-Tools (`adb` and `fastboot`) automatically into `~/portall-work/platform-tools/`.
+If you want Linux's 1-tap open `PortALL` hotspot (no password or proxy typing on the Portal) without installing Linux, boot a **Linux Mint 27 Live USB**:
 
-### Windows 11 WSL2 Full Mode (No Reboot)
-If you want **Temporary Root**, **Safe Update to 6.0.0**, **Permanent Unlock**, or **Android 15 updates/reverts** on Windows 11 without booting a Linux USB:
-
-1. Open PowerShell once and install Ubuntu 24.04 on WSL2 (skip if already installed):
-   ```powershell
-   wsl --install -d Ubuntu-24.04
-   ```
-2. Inside the **Ubuntu-24.04** terminal, run:
-   ```bash
-   wget -O portall.py https://raw.githubusercontent.com/StormPrompt/PortALL/main/portall.py && python3 portall.py
-   ```
-3. PortALL automatically detects WSL2 and:
-   - Opens `http://127.0.0.1:8765` in your Windows browser.
-   - Isolates WSL wireless `adb` on port `5038` so it never hangs fighting Windows `adb.exe` on port `5037`.
-   - Downloads and uses Windows `adb.exe` and `fastboot.exe` for all USB steps (`sideload`, Install Apps, Fastbootd updates, Play Protect, Extra Storage) with automatic `wslpath -w` path conversion (no `usbipd` needed).
-   - Defaults Wi-Fi modes to air-gapped **LAN HTTP Proxy** (`--proxy` with `QHEN_OFFLINE=1` for Temporary Root and Permanent Unlock), auto-detects if WSL2 is still in NAT mode (giving a 1-click `.wslconfig` `networkingMode=mirrored` command), gives a 1-click self-elevating PowerShell firewall command for TCP port `8080`, and shows a live **Portal Proxy Setup Card** with your exact Wi-Fi SSID, Security, IP, and Port.
-4. **Relaunching later from Windows PowerShell** takes one line:
-   ```powershell
-   wsl -d Ubuntu-24.04 -- bash -lc "cd ~ && python3 portall.py"
-   ```
-5. **Zero-internet tip:** After clicking **`2. Prepare Offline Cache`** while online, you can connect both your Windows PC and Portal to an offline router (WAN cable unplugged) so Sony's servers are physically unreachable while running Temporary Root or Permanent Unlock over WSL2 LAN Proxy.
-
-### Linux Mint 27 Live USB (Offline Wi-Fi AP)
-
-If you want the **100% offline air-gapped `PortALL` Wi-Fi hotspot** (recommended for Permanent Unlock) without installing Linux, boot a **Linux Mint 27 Live USB**:
-
-### 1. Pick an Edition & USB Stick
-- **16 GB+ RAM PC:** [Linux Mint 27 Cinnamon](https://linuxmint.com/download.php) (Ubuntu 26.04 base, Linux kernel 7.0 with modern laptop Wi-Fi drivers, `NetworkManager`, and passwordless `sudo`).
-- **8 GB RAM PC:** [Linux Mint 27 Xfce](https://linuxmint.com/download.php) (same drivers/tools, ~400-600 MB lighter on RAM). Ubuntu 24.04 / 26.04 Live USBs also work fine.
-- **USB stick & Rufus persistence:**
-  - **Temporary Root / Safe Update / USB Tools only:** Any 8 GB+ RAM PC and 8 GB+ USB stick works in RAM with no extra Rufus settings.
-  - **Permanent Unlock (Android 15):** On an 8-16 GB RAM PC, use a **32 GB USB stick** and set [Rufus](https://rufus.ie/)'s **Persistent partition size** slider to **16 GB** so your workspace and decrypted `PS_Portal_remote_player_8.0.0.zip` survive reboots. (A 16 GB stick with ~10 GB persistence also works, just tighter.)
-  - **24-32 GB+ RAM PC:** Any 8 GB+ stick works purely in RAM. Just use PortALL's **Backup 8.0.0.zip** button (or copy `~/portall-work/Q-HEN/PS_Portal_remote_player_8.0.0.zip`) to another drive before rebooting.
-
-### 2. Boot & Run
-1. Flash the `.iso` to a USB stick with [Rufus](https://rufus.ie/) (Windows, supports persistence) or [balenaEtcher](https://etcher.balena.io/) (macOS/Linux).
-2. Boot from the USB into the Live desktop (do **not** click Install Linux Mint).
-3. Connect to Wi-Fi or Ethernet, open Terminal, and run:
-   ```bash
-   wget -O portall.py https://raw.githubusercontent.com/StormPrompt/PortALL/main/portall.py && python3 portall.py
-   ```
-4. Click **`1. First-Time Linux Setup (~1-2m)`**. PortALL installs host packages, grabs the SHA-256 verified prebuilt Q-HEN binaries, sets up minimal Rust `1.85+` if missing, compiles only `qhen_serve`, and deletes `target/` afterwards (no 6+ GB Docker build needed).
-5. If you didn't set up persistence, back up `PS_Portal_remote_player_8.0.0.zip` before rebooting so you always have it for updates or reverting to stock.
+1. Flash [Linux Mint 27 Cinnamon](https://linuxmint.com/download.php) (16 GB+ RAM) or **Xfce** (8 GB RAM) to a **32 GB USB stick** with [Rufus](https://rufus.ie/) (set **Persistent partition size** to **16 GB** if doing Permanent Unlock, or use PortALL's **Backup 8.0.0.zip** button before rebooting).
+2. Connect to Wi-Fi or Ethernet, open Terminal, run the Linux Quick Start command above, and follow Guided Mode.
 
 > [!WARNING]
-> **Windows 11 Secure Boot & BitLocker:**
-> - Many Windows 11 laptops (like ThinkPads with Secured-core defaults) block Linux USBs until you enable Microsoft's **3rd Party UEFI CA** in BIOS (**Security -> Secure Boot -> Allow Microsoft 3rd Party UEFI CA = Enabled**, keeps Secure Boot on) or temporarily turn off Secure Boot.
-> - **Check BitLocker first:** Changing Secure Boot can trigger a Windows BitLocker recovery screen on your next Windows boot. Make sure your key is backed up at `account.microsoft.com/devices/recoverykey` (or pause BitLocker first).
-> - **No-reboot alternatives:** You can run Linux Mint/Ubuntu in a VM (VirtualBox / VMware) with **Bridged Networking** (for PortALL's **LAN HTTP Proxy** mode) and **USB passthrough** for ADB/Fastboot. If you want a manual Windows 11 + WSL2 CLI workflow, check out [mbcrump/psportal-qhen-windows](https://github.com/mbcrump/psportal-qhen-windows).
+> **Windows 11 Secure Boot & BitLocker (Live USB only):**
+> Many Windows 11 laptops require **Allow Microsoft 3rd Party UEFI CA = Enabled** in BIOS Secure Boot settings to boot a Linux USB. Back up your BitLocker recovery key at `account.microsoft.com/devices/recoverykey` first, or skip Live USBs and use `Start-PortALL.cmd` on Windows.
 
----
+</details>
 
-## Tips for Temporary Root & Android 15
+<details>
+<summary><strong>Troubleshooting &amp; FAQ</strong></summary>
 
-- **Turning off cleanly (Temporary Root):** When you're done with Temporary Root (or after cancelling at Step 7), hold **Power (~2-3s)** until the power menu pops up (*Turn Off* / *Restart*) and tap **Turn Off** before stopping the `PortALL` hotspot. Only use a 10-15s hard reset if the screen freezes.
-- **App switching on stock firmware:** Stock `6.0.0-7.3.0` has no Android home or recents bar. Installing **[Portal Launcher](https://github.com/kyozxx/Portal-Launcher)** (~100 KB, top of the catalog) gives you a clean controller home screen right on stock firmware, or you can switch apps from PortALL's session panel. Installed APKs stay on `/data` across reboots (only root/ADB resets).
-- **LAN HTTP Proxy Wi-Fi setup:** On the Portal, **Set Up Manually** is at the **bottom of the Wi-Fi scan list**. Don't tap your SSID directly (it connects with no proxy fields). After setting **Proxy = Use**, dismiss the keyboard and scroll down to Connect.
-- **Android 15 USB Hub tile:** On Q-HEN Android 15, the Quick Settings **USB Hub** tile defaults to **DualSense**, so your PC won't see the Portal over USB until you flip **USB Hub -> USB-C**. Flip it back to **DualSense** afterwards to get controller input back.
-- **Entering Recovery:** Keep USB-C **unplugged** while holding **Volume Up + Power** to enter Android Recovery, then plug USB-C in and choose *Apply update from ADB*.
+**My Portal is already on firmware `8.0.0` (or newer). Will this work?**
+No. Your Portal must be on **`7.3.0` or earlier** (*Settings > System > System Software > Device Information*). Sony patched the exploit in `8.0.0`.
+
+**How do I tell if my Portal is 16 GB or 128 GB?**
+Check the model number on the back or retail box: original 16 GB units are `CFI-Y1000`, `CFI-Y1001`, or `CFI-Y1016`. PortALL also checks your live hardware at Step 7 and automatically blocks 128 GB models (`CFI-Y2100`, `CFI-Y2105`, `CFIJ-18100`).
+
+**On Windows, my Portal cannot get an IP on the `PortALL` hotspot.**
+Pause any VPN such as **Tailscale**, **ZeroTier**, or **WireGuard** while the hotspot runs, and make sure your Windows PC itself is connected to Wi-Fi or Ethernet so Windows Mobile Hotspot can start.
+
+**On Windows, WSL2 says Virtual Machine Platform isn't enabled (or asks to reboot).**
+Open PowerShell as Administrator, run `wsl --install --no-distribution`, reboot Windows once, and double-click `Start-PortALL.cmd` again. If it still fails, enable virtualization in your BIOS (`Intel VT-x` or `AMD SVM`). If you only want **Temporary Root** or **USB tools**, pick **`[1] Quick Mode (Native Windows)`** instead, which needs zero WSL and zero reboot.
+
+**PortALL says "Missed This Boot" (`s2=1`) or the Portal browser froze.**
+Totally normal (happens on roughly 1 in 3 boots) and nothing on your Portal was changed! Hold **Power (~3s) -> Restart** on your Portal, then click **Try Again** in PortALL. Always tap **Jailbreak** only **once** and keep hands off.
+
+**On Windows / LAN Proxy, why can't I just tap the Wi-Fi name in the Portal's scan list?**
+Sony's Portal only applies proxy settings when you scroll to the **bottom** of the Wi-Fi scan list and tap **Set Up Manually**. PortALL shows the exact fields in your Portal's exact top-to-bottom order.
+
+**My PC won't see my unlocked Android 15 Portal over USB-C.**
+On Android 15, swipe down Quick Settings and flip the **USB Hub** tile from **DualSense** to **USB-C** (and use a data USB-C cable, not charge-only). Flip it back to **DualSense** afterwards for controller input. To enter Android Recovery manually, keep USB-C **unplugged** while holding **Volume Up + Power**, then plug USB-C in.
+
+**Does Windows Defender flag PortALL?**
+No! PortALL is a plain-text Python script + `.cmd` launcher and bundles zero executables. Official tools download directly from Google and their authors on first run.
+
+**Where can I find logs if something fails?**
+Click **Save to Downloads** in PortALL's Active Session bar to drop a clean `.log` file right into your Downloads folder, and attach it to a [GitHub Issue](https://github.com/StormPrompt/PortALL/issues).
+
+</details>
+
+<details>
+<summary><strong>Technical Details &amp; Safety Guarantees (Power Users)</strong></summary>
+
+- **Nothing bundled or re-hosted:** PortALL is a single zero-dependency Python 3 script + `.cmd` launcher with zero bundled executables, Sony firmware, keys, or paid APKs. Upstream tools ([Q-HEN](https://github.com/TheOfficialFloW/Q-HEN), [psportal-6.0.0-root](https://github.com/milh0usec/psportal-6.0.0-root)), Sony `8.0.0.pup`, Google Android 15 GSI, Google Platform-Tools, `mitmproxy 12.3.1`, and all 11 open-source APKs download directly from their original authors (SHA-256 verified where provided).
+- **Hardened offline air-gap:**
+  - **Linux:** Patches `Q-HEN/host/qhen_serve/src/{ap.rs,mitm.rs}` so `QHEN_OFFLINE=1` drops `FORWARD` traffic, skips `ip_forward`/`MASQUERADE`, and blocks every upstream outside `127.0.0.1:<local_port>`, then compiles only `qhen_serve` locally and cleans `Q-HEN/target/` to save ~700 MB on Live USBs. Automatically saves and restores the host's regular Wi-Fi profile on stop.
+  - **Windows 10/11 (Native & WSL2):** Uses `NetworkOperatorTetheringManager` (`PortALL` / `12345678`, restores original SSID/passphrase on stop), waits for Windows ICS settle, disables **both IPv4 and IPv6 `Forwarding`** on `192.168.137.1`, verifies `Disabled` (hard-aborting if ICS flips it back), and runs a 2.5s read-only background watchdog that kills the hotspot immediately if Windows ever re-enables forwarding.
+- **Temporary Root internals:** Runs `adb_root` staging, automatically resets `/sys/devices/platform/soc/soc:qcom,usb-hub-data/hubPowerCtrl=0` (restoring internal DualSense controls, triggers, haptics, and PS Link audio on stock `7.3.0`), sets `ro.vendor.disable.forbid_installapk=1`, runs `pm` / `monkey` in `u:r:shell:s0`, supports install/launch/uninstall/clear-all APKs, and integrates optional [qRemoteLan](https://github.com/hydraxis0/qRemoteLan) in Advanced Mode.
+- **Permanent Unlock & Android 15 internals:**
+  - Streams `PS_Portal_remote_player_8.0.0.pup` offline via `adb reverse` (`~1.25 GB` saved on Portal `/data`) and acquires a temporary wake lock during decrypt.
+  - **Mandatory Step 7 Safety Gate (server-enforced):** Reads live `ro.product.model`, `ro.product.vendor.device`, battery capacity, and runs read-only `qhen_unlock --install --dry-run`. Hard-blocks 128 GB models (`CFI-Y2100`, `CFI-Y2105`, `CFIJ-18100`), battery `<60%`, or failed dry-runs.
+  - **Fastbootd Quick Update (`--gsi --images`):** Strictly flashes only `system` and `vbmeta_system` (preserves `/data` and `/sdcard/Extra`). Full OTA uses `--gsi --no-wipe`. Both support optional user-supplied `--widevine <PATH>` L3 binaries in Advanced Mode.
+  - **Safe Revert:** Uses `qhen_ota_build --stock` only (retains Q-HEN unlock/recovery and never exposes `--unpatched`).
+  - **Play Protect & Extra Storage:** Reads decimal `android_id` from GMS `Checkin.xml` for `google.com/android/uncertified/`; carves 1 MiB-aligned unused `super` space (keeping a 256 MiB reserve) formatted as `ext4` at `/sdcard/Extra` (`~8.8 GB` total usable space).
+- **Development & verification note:** PortALL's wrapper code, UI, and docs were written with LLM assistance and verified with a 42-test automated local Portal simulator plus live hardware tests on a stock `7.3.0` Portal across Linux Mint, Native Windows 11, and Windows 11 WSL2.
+
+</details>
 
 ---
 
@@ -181,33 +179,35 @@ The PlayStation Portal has **no public EDL firehose** and **no bootloader fastbo
 
 - **NEVER** switch A/B slots manually (`fastboot set_active` or `bootctl`).
 - **NEVER** flash non-system partitions (`vbmeta`, `init_boot`, `boot`, `recovery`, `abl`, etc.). PortALL's Fastbootd Quick Update only ever flashes `system` and `vbmeta_system`.
-- **NEVER** pass `--no-wipe` when switching between stock firmware and GSI.
+- **NEVER** pass `--no-wipe` when switching between stock firmware and Android 15.
 - **NEVER** install official Sony `8.0.0+` OTAs or `--unpatched` stock OTAs (PortALL never exposes `--unpatched`).
 - **NEVER** factory-reset mid-process or power off during the 3 automatic unlock reboots.
-- **Avoid accidental stock updates:** When using Temporary Root or cancelling before unlock, hold **Power (~2-3s) -> Turn Off** on the Portal before stopping the `PortALL` hotspot so it doesn't auto-join saved home Wi-Fi.
+- **Avoid accidental stock updates:** When done with Temporary Root or after cancelling at Step 7, hold **Power (~3s) -> Turn Off** on your Portal and wait for the screen to go black **before** clicking **Stop Hotspot** (PortALL detects when your Portal turns off and turns the Stop button green).
 
 ---
 
-## Credits & Upstream Projects
+## Credits & License
 
-PortALL is just a local GUI wrapper. All credit for the exploits, unlock tools, Android 15 GSI work, and streaming apps goes to their original authors:
+PortALL is a local GUI wrapper ([MIT License](LICENSE)). All credit for the exploits, unlock tools, Android 15 work, and apps goes to their original authors:
 
 - [Q-HEN](https://github.com/TheOfficialFloW/Q-HEN) & [Mesa Turnip Adreno 610 Driver](https://github.com/TheOfficialFloW/mesa/releases/latest) by TheOfficialFloW
 - [psportal-6.0.0-root](https://github.com/milh0usec/psportal-6.0.0-root) by milh0usec
 - [qLiteOut](https://codeberg.org/Sy1ens/qLiteOut) by sy1ens & redmoneydash
 - [qRemoteLan](https://github.com/hydraxis0/qRemoteLan) by hydraxis0
-- **Free & Open-Source Apps** (downloaded straight from each author's release page):
-  - [Portal Launcher](https://github.com/kyozxx/Portal-Launcher) by kyozxx
-  - [PS Portal Console](https://github.com/Axixi2233/psportal-console) by Axixi2233 *(Chinese UI only)*
-  - [PeaSyo](https://github.com/Geocld/PeaSyo-rs) by Geocld
-  - [Chiaki-ng Android Extended](https://github.com/SalamiTheMan/chiaki-ng-android-extended) by SalamiTheMan
-  - [PS5Upload](https://github.com/phantomptr/ps5upload) by phantomptr
-  - [Moonlight](https://github.com/moonlight-stream/moonlight-android) by Moonlight Stream
-  - [Artemis](https://github.com/ClassicOldSong/moonlight-android) by ClassicOldSong
-  - [Better xCloud](https://github.com/redphx/better-xcloud-android) by redphx
-  - [F-Droid](https://f-droid.org/) by F-Droid Project
-  - [Obtainium](https://github.com/ImranR98/Obtainium) by ImranR98
 
-## License
+<details>
+<summary><strong>11 Curated Free &amp; Open-Source Apps (Downloaded Direct From Authors)</strong></summary>
 
-[MIT](LICENSE)
+- [Portal Launcher](https://github.com/kyozxx/Portal-Launcher) by kyozxx
+- [PeaSyo](https://github.com/Geocld/PeaSyo-rs) by Geocld
+- [Chiaki-ng Android Extended](https://github.com/SalamiTheMan/chiaki-ng-android-extended) by SalamiTheMan
+- [PS5Upload](https://github.com/phantomptr/ps5upload) by phantomptr
+- [Moonlight](https://github.com/moonlight-stream/moonlight-android) by Moonlight Stream
+- [Artemis](https://github.com/ClassicOldSong/moonlight-android) by ClassicOldSong
+- [Better xCloud](https://github.com/redphx/better-xcloud-android) by redphx
+- [PPSSPP](https://www.ppsspp.org/download/) by hrydgard
+- [Lemuroid](https://github.com/Swordfish90/Lemuroid) by Swordfish90
+- [F-Droid](https://f-droid.org/) by F-Droid Project
+- [Obtainium](https://github.com/ImranR98/Obtainium) by ImranR98
+
+</details>
