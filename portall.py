@@ -4505,7 +4505,7 @@ class WizardEngine:
             self.set_banner(
                 "info",
                 "Starting Air-Gapped Windows Hotspot (~10 sec)",
-                "Creating the 100% offline 'PortALL' hotspot with internet sharing disabled (no router needed)...",
+                "Creating the 100% offline 'PortALL' hotspot with internet sharing disabled...",
             )
             self.log("Starting air-gapped Windows Mobile Hotspot (Forwarding=Disabled)...", "info")
             self.win_hotspot = WindowsOfflineHotspot(WORK_DIR, platform_mode="windows")
@@ -4733,7 +4733,7 @@ class WizardEngine:
             self.set_banner(
                 "info",
                 "Starting Air-Gapped Windows Hotspot (~10 sec)",
-                "Creating the 100% offline 'PortALL' hotspot with internet sharing disabled (no router needed)...",
+                "Creating the 100% offline 'PortALL' hotspot with internet sharing disabled...",
             )
             self.log("Starting air-gapped Windows Mobile Hotspot from WSL2 (Forwarding=Disabled)...", "info")
             self.win_hotspot = WindowsOfflineHotspot(WORK_DIR, platform_mode="wsl2")
@@ -7302,7 +7302,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <div class="guided-conn-bar hidden" id="guidedConnBar">
             <div>
               <strong id="guidedConnTitle" style="color: #bbf7d0;">&#10003; Using Offline Wi-Fi Hotspot</strong>
-              <span id="guidedConnSub" style="color: #cbd5e1; font-size: 0.79rem; margin-left: 6px;">100% offline &amp; safest (no router needed)</span>
+              <span id="guidedConnSub" style="color: #cbd5e1; font-size: 0.79rem; margin-left: 6px;">100% offline &amp; safest for your Portal</span>
             </div>
             <button type="button" class="secondary small" id="btnToggleGuidedConn" onclick="setUseProxy(!optUseProxy)">Use LAN Proxy instead</button>
           </div>
@@ -7904,7 +7904,7 @@ const DRY_FLOWS = {
   temp_root: [
     {
       title: "Step 1 of 5: Start PortALL's Offline Hotspot",
-      doHtml: "<strong>What you do:</strong> Keep <strong>Portal Launcher</strong> checked (or pick extra apps) and click <strong>Start Offline Hotspot</strong>. PortALL creates a 100% air-gapped <code>PortALL</code> hotspot straight from your PC (no router needed).",
+      doHtml: "<strong>What you do:</strong> Keep <strong>Portal Launcher</strong> checked (or pick extra apps) and click <strong>Start Offline Hotspot</strong>. PortALL creates a 100% air-gapped <code>PortALL</code> hotspot straight from your PC's Wi-Fi card.",
       seeHtml: "<strong>What you'll see:</strong> PortALL starts the offline hotspot and shows the exact connection details for your Portal.",
       messupHtml: "<strong class='messup-head'>Watch out (good to know)</strong>On Linux, your PC's regular Wi-Fi pauses while the hotspot runs and auto-restores on Stop. On Windows, pause any VPN like Tailscale first.",
     },
@@ -9053,7 +9053,7 @@ function syncGuidedConnBar() {
       titleEl.style.color = "#bbf7d0";
       titleEl.textContent = "✓ " + (isWin ? t("cfg_hotspot_win") : t("cfg_hotspot_linux"));
     }
-    if (subEl) subEl.textContent = t("cfg_hotspot_sub");
+    if (subEl) subEl.textContent = isWin ? t("cfg_hotspot_sub_win") : t("cfg_hotspot_sub");
     if (btnEl) btnEl.textContent = t("cfg_use_proxy");
   } else {
     if (titleEl) {
@@ -9346,7 +9346,7 @@ function openSetup(mode) {
     const pxDesc = pxCard.querySelector(".choice-desc");
     if (isWinHotspotPlatform) {
       if (apTitle) apTitle.innerHTML = `Offline Windows Hotspot <span class="badge safe">Recommended</span>`;
-      if (apDesc) apDesc.innerHTML = `100% air-gapped hotspot straight from your Windows Wi-Fi card (internet sharing disabled). <strong>No router needed</strong>; enter <code>192.168.137.1:8080</code> as Proxy on Portal.`;
+      if (apDesc) apDesc.innerHTML = `100% air-gapped hotspot straight from your Windows Wi-Fi card (internet sharing disabled). Your PC stays on Wi-Fi or Ethernet while your Portal stays 100% offline.`;
       if (pxTitle) pxTitle.innerHTML = `LAN HTTP Proxy (Router)`;
       if (pxDesc) pxDesc.innerHTML = `Use your existing Wi-Fi router (or offline router) instead of Windows Mobile Hotspot.`;
     } else if (forceProxyPlatform) {
@@ -10460,6 +10460,7 @@ const I18N = {
     cfg_hotspot_linux: "Using Offline Wi-Fi Hotspot",
     cfg_hotspot_win: "Using Offline Windows Hotspot",
     cfg_hotspot_sub: "100% offline & safest (temporarily pauses this PC's regular Wi-Fi until you click Stop Hotspot)",
+    cfg_hotspot_sub_win: "100% offline for your Portal (keeps this PC connected to its Wi-Fi or Ethernet)",
     cfg_proxy_using: "Using LAN HTTP Proxy",
     cfg_proxy_sub: "Fallback via your router (requires manual proxy on Portal)",
     cfg_use_proxy: "Use LAN Proxy instead",
@@ -10568,10 +10569,10 @@ const I18N = {
     jit_s2_steps: "<ol><li>Press <strong>Circle (&cir;)</strong> back to the start screen (<em>\"To unlock, press the PS button\"</em>).</li><li>Press the <strong>PS button</strong> (or tap the <strong>PS icon</strong> in the center) to open the Jailbreak page.</li></ol>",
     jit_psn_summary: "Jailbreak page didn't open?",
     jit_psn_body: "If your Portal is already signed into PSN, sign out first (<strong>Settings &rarr; Users and Accounts &rarr; Sign Out</strong>), or open <strong>Settings &rarr; Legal Notices &rarr; Other Documents</strong> (or tap <strong>Sign In Manually</strong> if a QR code appears).",
-    jit_s3_title: "Tap \"Jailbreak\" Once on Your Portal",
+    jit_s3_title: "Jailbreak Page Ready!",
     jit_s3_badge: "Step 3",
-    jit_s3_body: "Tap the <strong>Jailbreak</strong> button <strong>ONCE</strong> on your Portal screen, then keep hands off.",
-    jit_s3_sub: "Your Portal loaded the page! Waiting for your tap...",
+    jit_s3_body: "Tap the <strong>Jailbreak</strong> button <strong>ONCE</strong> on your Portal, then keep hands off.",
+    jit_s3_sub: "Waiting for your tap...",
     jit_s4_title: "Jailbreak Running (~30 sec)",
     jit_s4_badge: "Running",
     jit_s4_body: "Your tap worked! Keep hands off your Portal while PortALL finishes connecting.",
@@ -10793,6 +10794,7 @@ const I18N = {
     cfg_hotspot_linux: "オフライン Wi-Fi ホットスポットを使用",
     cfg_hotspot_win: "Windows オフラインホットスポットを使用",
     cfg_hotspot_sub: "完全オフラインで最も安全（停止するまでこの PC の通常 Wi-Fi は一時停止します）",
+    cfg_hotspot_sub_win: "Portal 側は完全オフライン（この PC の Wi-Fi / 有線接続は維持されます）",
     cfg_proxy_using: "LAN HTTP プロキシを使用",
     cfg_proxy_sub: "ルーター経由の予備方式（Portal側で手動プロキシ設定が必要）",
     cfg_use_proxy: "代わりに LAN プロキシを使う",
@@ -10901,10 +10903,10 @@ const I18N = {
     jit_s2_steps: "<ol><li><strong>○ボタン</strong>でスタート画面（<em>PS ボタンを押してロック解除</em>）に戻ります。</li><li><strong>PS ボタン</strong>（または中央の <strong>PS アイコン</strong>）を押して Jailbreak ページを開きます。</li></ol>",
     jit_psn_summary: "Jailbreak ページが開かない場合",
     jit_psn_body: "すでに PSN にサインイン済みの場合は先にサインアウトするか（<strong>設定 &rarr; ユーザーとアカウント &rarr; サインアウト</strong>）、<strong>設定 &rarr; 法的通知 &rarr; その他のドキュメント</strong>を開いてください（QR コード画面では<strong>手動でサインイン</strong>を選択）。",
-    jit_s3_title: "Portal で「Jailbreak」を1回タップ",
+    jit_s3_title: "Jailbreak ページの準備完了！",
     jit_s3_badge: "ステップ 3",
-    jit_s3_body: "Portal 画面の <strong>Jailbreak</strong> ボタンを <strong>1回だけ</strong>タップし、そのまま触らずにお待ちください。",
-    jit_s3_sub: "ページが読み込まれました！タップを待っています...",
+    jit_s3_body: "Portal の <strong>Jailbreak</strong> ボタンを <strong>1回だけ</strong>タップし、そのまま触らずにお待ちください。",
+    jit_s3_sub: "タップを待っています...",
     jit_s4_title: "Jailbreak 実行中（約 30 秒）",
     jit_s4_badge: "実行中",
     jit_s4_body: "タップを検知しました！接続完了まで Portal に触らずお待ちください。",
@@ -11126,6 +11128,7 @@ const I18N = {
     cfg_hotspot_linux: "Usando Hotspot Wi-Fi sin conexión",
     cfg_hotspot_win: "Usando Hotspot de Windows sin conexión",
     cfg_hotspot_sub: "100% sin internet y más seguro (pausa temporalmente el Wi-Fi de este PC hasta pulsar Detener Hotspot)",
+    cfg_hotspot_sub_win: "100% sin internet para tu Portal (este PC mantiene su conexión Wi-Fi o Ethernet)",
     cfg_proxy_using: "Usando Proxy HTTP LAN",
     cfg_proxy_sub: "Alternativa por tu router (requiere proxy manual en la Portal)",
     cfg_use_proxy: "Usar Proxy LAN en su lugar",
@@ -11234,10 +11237,10 @@ const I18N = {
     jit_s2_steps: "<ol><li>Pulsa <strong>Círculo (&cir;)</strong> para volver a la pantalla de inicio (<em>\"Para desbloquear, pulsa el botón PS\"</em>).</li><li>Pulsa el <strong>botón PS</strong> (o toca el <strong>icono PS</strong> en el centro) para abrir la página de Jailbreak.</li></ol>",
     jit_psn_summary: "¿No se abrió la página de Jailbreak?",
     jit_psn_body: "Si ya habías iniciado sesión en PSN, cierra sesión primero (<strong>Ajustes &rarr; Usuarios y cuentas &rarr; Cerrar sesión</strong>), abre <strong>Ajustes &rarr; Avisos legales &rarr; Otros documentos</strong>, o toca <strong>Iniciar sesión manualmente</strong> si aparece un QR.",
-    jit_s3_title: "Toca \"Jailbreak\" UNA vez en tu Portal",
+    jit_s3_title: "¡Página de Jailbreak lista!",
     jit_s3_badge: "Paso 3",
     jit_s3_body: "Toca el botón <strong>Jailbreak</strong> <strong>UNA SOLA VEZ</strong> en tu Portal y no toques nada más.",
-    jit_s3_sub: "¡La página cargó en tu Portal! Esperando tu toque...",
+    jit_s3_sub: "Esperando tu toque...",
     jit_s4_title: "Ejecutando Jailbreak (~30 seg)",
     jit_s4_badge: "En curso",
     jit_s4_body: "¡Toque detectado! No toques el Portal mientras PortALL termina de conectar.",
@@ -11459,6 +11462,7 @@ const I18N = {
     cfg_hotspot_linux: "Hotspot Wi-Fi hors-ligne actif",
     cfg_hotspot_win: "Hotspot Windows hors-ligne actif",
     cfg_hotspot_sub: "100% hors-ligne et le plus sûr (coupe temporairement le Wi-Fi de ce PC jusqu'à l'arrêt du Hotspot)",
+    cfg_hotspot_sub_win: "100% hors-ligne pour votre Portal (ce PC garde sa connexion Wi-Fi ou Ethernet)",
     cfg_proxy_using: "Proxy HTTP LAN sélectionné",
     cfg_proxy_sub: "Solution de secours via votre routeur (proxy manuel requis)",
     cfg_use_proxy: "Utiliser le Proxy LAN à la place",
@@ -11567,10 +11571,10 @@ const I18N = {
     jit_s2_steps: "<ol><li>Appuyez sur <strong>Rond (&cir;)</strong> pour revenir à l'écran d'accueil (<em>« Pour déverrouiller, appuyez sur la touche PS »</em>).</li><li>Appuyez sur la <strong>touche PS</strong> (ou touchez l'<strong>icône PS</strong> au centre) pour ouvrir la page Jailbreak.</li></ol>",
     jit_psn_summary: "La page Jailbreak ne s'est pas ouverte ?",
     jit_psn_body: "Si votre Portal est déjà connecté au PSN, déconnectez-vous d'abord (<strong>Paramètres &rarr; Utilisateurs et comptes &rarr; Se déconnecter</strong>), ouvrez <strong>Paramètres &rarr; Mentions légales &rarr; Autres documents</strong>, ou touchez <strong>Se connecter manuellement</strong> si un QR code apparaît.",
-    jit_s3_title: "Touchez « Jailbreak » UNE fois sur le Portal",
+    jit_s3_title: "Page Jailbreak prête !",
     jit_s3_badge: "Étape 3",
     jit_s3_body: "Touchez le bouton <strong>Jailbreak</strong> <strong>UNE SEULE FOIS</strong> sur le Portal, puis ne touchez plus à rien.",
-    jit_s3_sub: "Page chargée sur le Portal ! En attente de votre clic...",
+    jit_s3_sub: "En attente de votre clic...",
     jit_s4_title: "Jailbreak en cours (~30 s)",
     jit_s4_badge: "En cours",
     jit_s4_body: "Clic détecté ! Ne touchez plus au Portal pendant que PortALL termine la connexion.",
@@ -11792,6 +11796,7 @@ const I18N = {
     cfg_hotspot_linux: "Đang dùng Hotspot Wi-Fi Offline",
     cfg_hotspot_win: "Đang dùng Hotspot Windows Offline",
     cfg_hotspot_sub: "100% không internet và an toàn nhất (tạm ngắt Wi-Fi thường của PC cho đến khi bạn dừng Hotspot)",
+    cfg_hotspot_sub_win: "100% không internet cho Portal (PC vẫn giữ kết nối Wi-Fi hoặc mạng dây)",
     cfg_proxy_using: "Đang dùng LAN HTTP Proxy",
     cfg_proxy_sub: "Dự phòng qua router (cần nhập proxy thủ công trên Portal)",
     cfg_use_proxy: "Dùng LAN Proxy thay thế",
@@ -11900,10 +11905,10 @@ const I18N = {
     jit_s2_steps: "<ol><li>Bấm <strong>Tròn (&cir;)</strong> về màn hình khóa (<em>\"Để mở khóa, hãy bấm nút PS\"</em>).</li><li>Bấm <strong>nút PS</strong> (hoặc chạm <strong>biểu tượng PS</strong> ở giữa) để mở trang Jailbreak.</li></ol>",
     jit_psn_summary: "Trang Jailbreak không mở?",
     jit_psn_body: "Nếu Portal đã đăng nhập PSN trước đó, hãy đăng xuất trước (<strong>Cài đặt &rarr; Người dùng &amp; tài khoản &rarr; Đăng xuất</strong>), mở <strong>Cài đặt &rarr; Thông báo pháp lý &rarr; Tài liệu khác</strong>, hoặc chọn <strong>Đăng nhập thủ công</strong> nếu hiện mã QR.",
-    jit_s3_title: "Chạm \"Jailbreak\" MỘT Lần Trên Portal",
+    jit_s3_title: "Trang Jailbreak Đã Sẵn Sàng!",
     jit_s3_badge: "Bước 3",
-    jit_s3_body: "Chạm nút <strong>Jailbreak</strong> <strong>ĐÚNG 1 LẦN</strong> trên màn hình Portal rồi không chạm thêm gì nữa.",
-    jit_s3_sub: "Portal đã tải xong trang! Đang chờ bạn chạm...",
+    jit_s3_body: "Chạm nút <strong>Jailbreak</strong> <strong>ĐÚNG 1 LẦN</strong> trên Portal rồi không chạm thêm gì nữa.",
+    jit_s3_sub: "Đang chờ bạn chạm...",
     jit_s4_title: "Đang Chạy Jailbreak (~30 giây)",
     jit_s4_badge: "Đang chạy",
     jit_s4_body: "Đã nhận thao tác chạm! Giữ nguyên Portal trong lúc PortALL hoàn tất kết nối.",
@@ -12125,6 +12130,7 @@ const I18N = {
     cfg_hotspot_linux: "使用离线 Wi-Fi 热点",
     cfg_hotspot_win: "使用 Windows 离线热点",
     cfg_hotspot_sub: "100% 离线最安全（开启期间会暂时断开本机常规 Wi-Fi，停止热点后自动恢复）",
+    cfg_hotspot_sub_win: "Portal 端 100% 离线（本机仍保持 Wi-Fi 或网线连接）",
     cfg_proxy_using: "使用局域网 HTTP 代理",
     cfg_proxy_sub: "通过路由器备用连接（需在 Portal 手动填代理）",
     cfg_use_proxy: "改用局域网代理",
@@ -12233,10 +12239,10 @@ const I18N = {
     jit_s2_steps: "<ol><li>按 <strong>圆圈键 (&cir;)</strong> 返回主界面（<em>“按 PS 键解锁”</em>）。</li><li>按 <strong>PS 键</strong>（或点屏幕中央的 <strong>PS 图标</strong>）打开 Jailbreak 页面。</li></ol>",
     jit_psn_summary: "没有打开 Jailbreak 页面？",
     jit_psn_body: "如果 Portal 之前已登录 PSN，请先退出登录（<strong>设置 &rarr; 用户和账号 &rarr; 退出登录</strong>），或者打开 <strong>设置 &rarr; 法律声明 &rarr; 其他文档</strong>（若出现二维码则点<strong>手动登录</strong>）。",
-    jit_s3_title: "在 Portal 上点击一次“Jailbreak”",
+    jit_s3_title: "Jailbreak 页面已就绪！",
     jit_s3_badge: "第 3 步",
-    jit_s3_body: "在 Portal 屏幕上<strong>仅点击一次</strong> <strong>Jailbreak</strong> 按钮，然后保持不要触碰。",
-    jit_s3_sub: "Portal 已加载页面！正在等待您点击...",
+    jit_s3_body: "在 Portal 上<strong>仅点击一次</strong> <strong>Jailbreak</strong> 按钮，然后保持不要触碰。",
+    jit_s3_sub: "正在等待您点击...",
     jit_s4_title: "正在运行 Jailbreak（约 30 秒）",
     jit_s4_badge: "运行中",
     jit_s4_body: "已检测到点击！请勿触碰 Portal，PortALL 正在完成连接。",
