@@ -98,6 +98,8 @@ exit /b 1
 
 :LAUNCH_NATIVE
 echo [+] Launching PortALL in Native Windows Mode using %PY_CMD%...
+set "MSYS_NO_PATHCONV=1"
+set "MSYS2_ARG_CONV_EXCL=*"
 pushd "%HERE%"
 %PY_CMD% portall.py
 set "PY_RC=%errorlevel%"

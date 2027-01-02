@@ -35,6 +35,10 @@ import webbrowser
 import zipfile
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 
+if sys.platform in ("msys", "cygwin"):
+    os.environ.setdefault("MSYS_NO_PATHCONV", "1")
+    os.environ.setdefault("MSYS2_ARG_CONV_EXCL", "*")
+
 HOME = pathlib.Path.home()
 DEFAULT_WORK = HOME / "portall-work"
 WORK_DIR = DEFAULT_WORK
@@ -2007,11 +2011,16 @@ function Write-Result($obj) {{
 try {{
     Add-Type -AssemblyName System.Runtime.WindowsRuntime
     $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }})[0]
+    $asAction = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' }})[0]
     function Await($op, $t) {{
         $m = $asTask.MakeGenericMethod($t)
         $task = $m.Invoke($null, @($op))
         $task.Wait(-1) | Out-Null
         $task.Result
+    }}
+    function AwaitAction($op) {{
+        $task = $asAction.Invoke($null, @($op))
+        $task.Wait(-1) | Out-Null
     }}
     [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime] | Out-Null
     [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager, Windows.Networking.NetworkOperators, ContentType=WindowsRuntime] | Out-Null
@@ -2027,12 +2036,12 @@ try {{
     $origSsid = [string]$cfg.Ssid
     $origPass = [string]$cfg.Passphrase
     $changedCfg = $false
-    if ($tm.TetheringOperationalState -eq 0) {{
+    if ($tm.TetheringOperationalState -ne 1) {{
         try {{
             $cfg.Ssid = 'PortALL'
             $cfg.Passphrase = '12345678'
-            $cfgRes = Await ($tm.ConfigureAccessPointAsync($cfg)) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult])
-            if ($cfgRes.Status -eq 0) {{ $changedCfg = $true }}
+            AwaitAction ($tm.ConfigureAccessPointAsync($cfg))
+            if ($origSsid -ne 'PortALL' -or $origPass -ne '12345678') {{ $changedCfg = $true }}
         }} catch {{}}
     }}
     $cfgNow = $tm.GetCurrentAccessPointConfiguration()
@@ -2101,17 +2110,22 @@ def render_win_hotspot_stop_ps(if_index=None, orig_ssid="", orig_pass=""):
         $cfg = $tm.GetCurrentAccessPointConfiguration()
         $cfg.Ssid = '{s_esc}'
         $cfg.Passphrase = '{p_esc}'
-        Await ($tm.ConfigureAccessPointAsync($cfg)) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult]) | Out-Null
+        AwaitAction ($tm.ConfigureAccessPointAsync($cfg))
     }} catch {{}}"""
     return f"""$ErrorActionPreference = 'SilentlyContinue'
 {idx_line}
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }})[0]
+$asAction = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' }})[0]
 function Await($op, $t) {{
     $m = $asTask.MakeGenericMethod($t)
     $task = $m.Invoke($null, @($op))
     $task.Wait(-1) | Out-Null
     $task.Result
+}}
+function AwaitAction($op) {{
+    $task = $asAction.Invoke($null, @($op))
+    $task.Wait(-1) | Out-Null
 }}
 [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime] | Out-Null
 [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager, Windows.Networking.NetworkOperators, ContentType=WindowsRuntime] | Out-Null
