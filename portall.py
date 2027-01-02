@@ -2219,7 +2219,7 @@ class WindowsOfflineHotspot:
             f"if ($isAdm) {{ & '{win_ps1_esc}' }} "
             f"else {{ Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{win_ps1_esc}' }}"
         )
-        return subprocess.run([ps, "-NoProfile", "-Command", wrapper], capture_output=True, text=True, errors="replace", timeout=timeout)
+        return subprocess.run([ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", wrapper], capture_output=True, text=True, errors="replace", timeout=timeout)
 
     def start(self, wsl_ip="", nat_mode=False, port=8080):
         self.work_dir.mkdir(parents=True, exist_ok=True)
