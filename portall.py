@@ -1398,14 +1398,17 @@ def resolve_fastboot_bin(prefer_windows=False, platform_mode=None):
 
 
 def adb_env_for_cmd(cmd, platform_mode=None):
-    """In WSL2 mirrored mode, isolate Linux adb on port 5038 so it never collides with Windows adb.exe on 5037."""
+    """Build subprocess env overrides: prevent MSYS2/devkitPro path mangling on Windows .exe and isolate WSL2 adb."""
+    env = {}
     pmode = platform_mode or detect_platform_mode()
-    if pmode != "wsl2" or not cmd:
-        return {}
-    head = pathlib.Path(str(cmd[0])).name.lower()
-    if head == "adb":
-        return {"ANDROID_ADB_SERVER_PORT": WSL_ADB_PORT}
-    return {}
+    if cmd and (sys.platform in ("msys", "cygwin") or os.environ.get("MSYSTEM") or (pmode == "windows" and is_windows_exe(cmd[0]))):
+        env["MSYS_NO_PATHCONV"] = "1"
+        env["MSYS2_ARG_CONV_EXCL"] = "*"
+    if pmode == "wsl2" and cmd:
+        head = pathlib.Path(str(cmd[0])).name.lower()
+        if head == "adb":
+            env["ANDROID_ADB_SERVER_PORT"] = WSL_ADB_PORT
+    return env
 
 
 def save_apk_meta_entry(app_id, size_mb, tag=None, mark_cached=False):
@@ -2021,7 +2024,20 @@ try {{
 
     $tm = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($prof)
     $cfg = $tm.GetCurrentAccessPointConfiguration()
-    $ssid = [string]$cfg.Ssid
+    $origSsid = [string]$cfg.Ssid
+    $origPass = [string]$cfg.Passphrase
+    $changedCfg = $false
+    if ($tm.TetheringOperationalState -eq 0) {{
+        try {{
+            $cfg.Ssid = 'PortALL'
+            $cfg.Passphrase = '12345678'
+            $cfgRes = Await ($tm.ConfigureAccessPointAsync($cfg)) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult])
+            if ($cfgRes.Status -eq 0) {{ $changedCfg = $true }}
+        }} catch {{}}
+    }}
+    $cfgNow = $tm.GetCurrentAccessPointConfiguration()
+    $ssid = [string]$cfgNow.Ssid
+    $pass = [string]$cfgNow.Passphrase
     if ($tm.TetheringOperationalState -ne 1) {{
         $res = Await ($tm.StartTetheringAsync()) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult])
         if ($res.Status -ne 0) {{ throw ("Windows Mobile Hotspot failed to start (status: " + $res.Status + "). Make sure Wi-Fi is turned on.") }}
@@ -2061,7 +2077,7 @@ try {{
     Remove-NetFirewallRule -DisplayName 'PortALL Q-HEN Proxy ({port_i})' -ErrorAction SilentlyContinue
     New-NetFirewallRule -DisplayName 'PortALL Q-HEN Proxy ({port_i})' -Direction Inbound -Protocol TCP -LocalPort {port_i} -RemoteAddress LocalSubnet -Action Allow | Out-Null
 {extra_block}
-    Write-Result @{{ ok = $true; ssid = $ssid; ap_ip = [string]$ap.IPAddress; if_index = [int]$ap.InterfaceIndex; forwarding = $fwd }}
+    Write-Result @{{ ok = $true; ssid = $ssid; passphrase = $pass; orig_ssid = $(if ($changedCfg) {{ $origSsid }} else {{ '' }}); orig_pass = $(if ($changedCfg) {{ $origPass }} else {{ '' }}); ap_ip = [string]$ap.IPAddress; if_index = [int]$ap.InterfaceIndex; forwarding = $fwd }}
 }} catch {{
     Write-Result @{{ ok = $false; error = [string]$_.Exception.Message }}
     exit 1
@@ -2069,13 +2085,24 @@ try {{
 """
 
 
-def render_win_hotspot_stop_ps(if_index=None):
-    """Render PowerShell script that restores Forwarding=Enabled and stops Windows Mobile Hotspot."""
+def render_win_hotspot_stop_ps(if_index=None, orig_ssid="", orig_pass=""):
+    """Render PowerShell script that restores Forwarding=Enabled, stops Windows Mobile Hotspot, and restores original SSID/pass."""
     idx_line = (
         f"Set-NetIPInterface -InterfaceIndex {int(if_index)} -AddressFamily IPv4 -Forwarding Enabled -ErrorAction SilentlyContinue"
         if if_index is not None
         else "$ap = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -like '192.168.137.*' } | Select-Object -First 1; if ($ap) { Set-NetIPInterface -InterfaceIndex $ap.InterfaceIndex -AddressFamily IPv4 -Forwarding Enabled -ErrorAction SilentlyContinue }"
     )
+    restore_cfg_block = ""
+    if orig_ssid and orig_pass:
+        s_esc = str(orig_ssid).replace("'", "''")
+        p_esc = str(orig_pass).replace("'", "''")
+        restore_cfg_block = f"""
+    try {{
+        $cfg = $tm.GetCurrentAccessPointConfiguration()
+        $cfg.Ssid = '{s_esc}'
+        $cfg.Passphrase = '{p_esc}'
+        Await ($tm.ConfigureAccessPointAsync($cfg)) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult]) | Out-Null
+    }} catch {{}}"""
     return f"""$ErrorActionPreference = 'SilentlyContinue'
 {idx_line}
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -2096,7 +2123,7 @@ if ($prof) {{
     $tm = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($prof)
     if ($tm.TetheringOperationalState -eq 1) {{
         Await ($tm.StopTetheringAsync()) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult]) | Out-Null
-    }}
+    }}{restore_cfg_block}
 }}
 """
 
@@ -2110,9 +2137,34 @@ class WindowsOfflineHotspot:
         self.active = False
         self.ap_ip = ""
         self.ssid = ""
+        self.passphrase = ""
+        self.orig_ssid = ""
+        self.orig_pass = ""
         self.if_index = None
         self._watchdog_stop = threading.Event()
         self._watchdog_thread = None
+
+    def get_client_count(self):
+        """Read-only check (no UAC) returning number of clients currently connected to Windows Mobile Hotspot."""
+        if not self.active:
+            return None
+        ps = find_powershell_exe()
+        if not ps:
+            return None
+        cmd = (
+            "[Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime] | Out-Null; "
+            "[Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager, Windows.Networking.NetworkOperators, ContentType=WindowsRuntime] | Out-Null; "
+            "$ps = [Windows.Networking.Connectivity.NetworkInformation]::GetConnectionProfiles(); "
+            "$p = $ps | Where-Object { $_.GetNetworkConnectivityLevel() -ne 'None' -and $_.ProfileName -notmatch 'Tailscale|ZeroTier|WireGuard|VPN|WSL|vEthernet' } | Select-Object -First 1; "
+            "if (-not $p) { $p = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile() }; "
+            "if ($p) { [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($p).ClientCount }"
+        )
+        try:
+            res = subprocess.run([ps, "-NoProfile", "-Command", cmd], capture_output=True, text=True, errors="replace", timeout=3)
+            out = (res.stdout or "").strip()
+            return int(out) if out.isdigit() else None
+        except Exception:
+            return None
 
     def check_forwarding_disabled(self):
         """Read-only check (no UAC) confirming IPv4 & IPv6 Forwarding remain Disabled on the hotspot adapter."""
@@ -2202,9 +2254,18 @@ class WindowsOfflineHotspot:
                 raise RuntimeError("Air-gap verification failed: Windows Hotspot Forwarding was not Disabled.")
             self.active = True
             self.ap_ip = str(data.get("ap_ip") or "192.168.137.1")
-            self.ssid = str(data.get("ssid") or "Windows Mobile Hotspot")
+            self.ssid = str(data.get("ssid") or "PortALL")
+            self.passphrase = str(data.get("passphrase") or "")
+            self.orig_ssid = str(data.get("orig_ssid") or "")
+            self.orig_pass = str(data.get("orig_pass") or "")
             self.if_index = data.get("if_index")
-            return {"ap_ip": self.ap_ip, "ssid": self.ssid, "if_index": self.if_index, "forwarding": "Disabled"}
+            return {
+                "ap_ip": self.ap_ip,
+                "ssid": self.ssid,
+                "passphrase": self.passphrase,
+                "if_index": self.if_index,
+                "forwarding": "Disabled",
+            }
         finally:
             ps1_path.unlink(missing_ok=True)
             res_path.unlink(missing_ok=True)
@@ -2216,7 +2277,14 @@ class WindowsOfflineHotspot:
         ps1_path = self.work_dir / "portall_win_hotspot_stop.ps1"
         try:
             self.work_dir.mkdir(parents=True, exist_ok=True)
-            ps1_path.write_text(render_win_hotspot_stop_ps(if_index=self.if_index), encoding="utf-8")
+            ps1_path.write_text(
+                render_win_hotspot_stop_ps(
+                    if_index=self.if_index,
+                    orig_ssid=self.orig_ssid,
+                    orig_pass=self.orig_pass,
+                ),
+                encoding="utf-8",
+            )
             self._run_elevated_ps1(ps1_path, timeout=30)
         except Exception:
             pass
@@ -2224,6 +2292,9 @@ class WindowsOfflineHotspot:
             ps1_path.unlink(missing_ok=True)
             self.active = False
             self.if_index = None
+            self.passphrase = ""
+            self.orig_ssid = ""
+            self.orig_pass = ""
 
 
 def has_host_bin(name):
@@ -2918,21 +2989,29 @@ class WizardEngine:
             return None
 
     def snapshot(self, since=0):
-        # Poll Linux AP station association every ~2s while Portal is on Temp Root / Safety Gate
+        # Poll Linux AP station association (or Windows Mobile Hotspot ClientCount) every ~2-2.5s while Portal is on Temp Root / Safety Gate
         ap_iface_snap = ""
+        win_hs_snap = None
         should_poll_sta = False
         now_ts = time.time()
         with self.lock:
             ap_iface_snap = self.ap_iface
+            win_hs_snap = self.win_hotspot if (self.win_hotspot and self.win_hotspot.active) else None
             should_poll_sta = (
-                bool(ap_iface_snap)
+                (bool(ap_iface_snap) or win_hs_snap is not None)
                 and self.status in ("temp_root_ready", "confirm_unlock")
-                and (now_ts - self._last_sta_poll) >= 2.0
+                and (now_ts - self._last_sta_poll) >= 2.2
             )
             if should_poll_sta:
                 self._last_sta_poll = now_ts
         if should_poll_sta:
-            has_sta = self._has_ap_stations(ap_iface_snap)
+            has_sta = None
+            if ap_iface_snap:
+                has_sta = self._has_ap_stations(ap_iface_snap)
+            elif win_hs_snap is not None:
+                cnt = win_hs_snap.get_client_count()
+                if cnt is not None:
+                    has_sta = (cnt > 0)
             if has_sta is True:
                 with self.lock:
                     self._ap_sta_seen_once = True
@@ -4445,6 +4524,8 @@ class WizardEngine:
 
         index_seen_at = None
         exploit_started_at = None
+        last_sta_check = time.time()
+        miss_sta_count = 0
         warned_stall = False
         shell_ok = False
         stage2_missed = False
@@ -4455,6 +4536,39 @@ class WizardEngine:
             if exploit_started_at and not warned_stall and (time.time() - exploit_started_at) > 65:
                 warned_stall = True
                 self.log("No SHELL_OK after 65s since tapping Jailbreak. If the Portal browser froze, hold Power to reboot the Portal and try again.", "warn")
+            now_loop = time.time()
+            if (
+                hs_info
+                and self.win_hotspot
+                and self.win_hotspot.active
+                and self.portal_ip
+                and exploit_started_at is None
+                and not shell_ok
+                and (now_loop - last_sta_check) >= 2.5
+            ):
+                last_sta_check = now_loop
+                cnt = self.win_hotspot.get_client_count()
+                if cnt is not None and cnt > 0:
+                    miss_sta_count = 0
+                    with self.lock:
+                        self._ap_sta_seen_once = True
+                        self.portal_wifi_connected = True
+                elif cnt == 0 and self._ap_sta_seen_once:
+                    miss_sta_count += 1
+                    if miss_sta_count >= 2:
+                        miss_sta_count = 0
+                        with self.lock:
+                            self.portal_ip = ""
+                            self.portal_wifi_connected = False
+                            self.exploit_stage = "wait_wifi"
+                            self.exploit_stage_since = time.time()
+                            self.live_progress = ""
+                        index_seen_at = None
+                        exploit_started_at = None
+                        warned_stall = False
+                        self.set_milestone("exploit", "pending")
+                        self.set_milestone("portal", "active")
+                        self.log("Device disconnected from Windows hotspot; waiting for Portal to connect...", "warn")
             try:
                 line = self.native_proxy.line_queue.get(timeout=0.25)
             except queue.Empty:
@@ -4468,7 +4582,13 @@ class WizardEngine:
             if m_proxy:
                 addr = f"{hs_info['ap_ip']}:8080" if hs_info else m_proxy.group(1)
                 wifi = (
-                    {"connected_wifi": True, "ssid": hs_info["ssid"], "security": "WPA2-PSK", "is_win_hotspot": True}
+                    {
+                        "connected_wifi": True,
+                        "ssid": hs_info["ssid"],
+                        "passphrase": hs_info.get("passphrase", ""),
+                        "security": "WPA-Personal/WPA2-Personal",
+                        "is_win_hotspot": True,
+                    }
                     if hs_info
                     else detect_active_wifi_info(platform_mode=pmode)
                 )
@@ -4489,8 +4609,11 @@ class WizardEngine:
                 )
             m = re.search(r"Portal connected:\s*(\d+\.\d+\.\d+\.\d+)", line)
             if m:
+                last_sta_check = time.time()
+                miss_sta_count = 0
                 with self.lock:
                     self.portal_ip = m.group(1)
+                    self.portal_wifi_connected = True
                     if index_seen_at is None:
                         self.exploit_stage = "open_page"
                         self.exploit_stage_since = time.time()
@@ -4500,7 +4623,7 @@ class WizardEngine:
                     self.set_banner(
                         "info",
                         "Portal Connected! Now Open the Jailbreak Page",
-                        "1) Press Circle (○) back to the start screen.  2) Press the PS button (or tap the PS icon in the center) -> Sign In Manually.",
+                        "1) Press Circle (○) back to the start screen.  2) Press the PS button (or tap the PS icon in the center) to open the Jailbreak page.",
                     )
             if "Serving index.html" in line and index_seen_at is None:
                 index_seen_at = time.time()
@@ -4750,7 +4873,13 @@ class WizardEngine:
                     if m_proxy:
                         if hs_info:
                             addr = f"{hs_info['ap_ip']}:8080"
-                            wifi = {"connected_wifi": True, "ssid": hs_info["ssid"], "security": "WPA2-PSK", "is_win_hotspot": True}
+                            wifi = {
+                                "connected_wifi": True,
+                                "ssid": hs_info["ssid"],
+                                "passphrase": hs_info.get("passphrase", ""),
+                                "security": "WPA-Personal/WPA2-Personal",
+                                "is_win_hotspot": True,
+                            }
                         else:
                             addr = m_proxy.group(1)
                             if detect_platform_mode() == "wsl2":
@@ -7357,52 +7486,37 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </div>
       </div>
 
-      <div class="proxy-card hidden" id="proxyCheatCard">
-        <div class="row" style="justify-content: space-between; align-items: center;">
-          <strong style="font-size: 0.94rem; color: #dbeafe;" data-i18n="px_title">Enter These Exact Values on Your PlayStation Portal</strong>
-          <span class="badge safe" style="font-size: 0.7rem;" data-i18n="px_saved">Saved Across Reboots</span>
+      <div class="live-stage-card hidden" id="proxyCheatCard">
+        <div class="live-stage-head">
+          <strong class="live-stage-title" data-i18n="px_title">Connect Your Portal via Set Up Manually</strong>
+          <span class="badge safe" style="font-size: 0.72rem;" id="pcBadge" data-i18n="px_saved">Saved Across Reboots</span>
         </div>
-        <div class="subtitle" style="font-size: 0.8rem; margin-top: 4px; color: #cbd5e1;" data-i18n-html="px_sub">
-          On Portal: <strong>Settings &rarr; Network &rarr; Set Up Internet Connection &rarr; scroll to the bottom &rarr; Set Up Manually</strong> (do <em>not</em> tap your Wi-Fi name directly).
+        <div class="live-stage-body" style="font-size: 0.91rem;" data-i18n-html="px_sub">
+          On your Portal: <strong>Settings &rarr; Network &rarr; Set Up Internet Connection &rarr; scroll to the bottom &rarr; Set Up Manually</strong>.
         </div>
-        <div class="proxy-grid">
+        <div class="proxy-grid" style="grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); margin-top: 11px;">
           <div class="proxy-field">
-            <div class="pf-lbl" data-i18n="px_ssid_lbl">SSID (Wi-Fi Network)</div>
-            <div class="pf-val" id="pcSsid">Your Wi-Fi name</div>
+            <div class="pf-lbl" data-i18n="px_ssid_lbl">1. SSID</div>
+            <div class="pf-val" id="pcSsid">PortALL</div>
           </div>
           <div class="proxy-field">
-            <div class="pf-lbl" data-i18n="px_sec_lbl">Security</div>
-            <div class="pf-val" id="pcSec">WPA2-PSK</div>
-          </div>
-          <div class="proxy-field">
-            <div class="pf-lbl" data-i18n="px_pwd_lbl">Password &amp; IP / DNS</div>
-            <div class="pf-val" id="pcPwdInfo" style="font-family: inherit; font-size: 0.84rem;">Your Wi-Fi password &bull; IP &amp; DNS: Automatic</div>
-          </div>
-          <div class="proxy-field">
-            <div class="pf-lbl" data-i18n="px_srv_lbl">Proxy Server</div>
-            <div class="pf-val">Use</div>
+            <div class="pf-lbl" data-i18n="px_pwd_only_lbl">2. Password</div>
+            <div class="pf-val" id="pcPwdInfo" style="font-size: 0.92rem;">12345678</div>
           </div>
           <div class="proxy-field hi">
-            <div class="pf-lbl" data-i18n="px_addr_lbl">Proxy Address</div>
-            <div class="pf-val" id="pcHostIp">...</div>
+            <div class="pf-lbl" data-i18n="px_addr_only_lbl">3. Address</div>
+            <div class="pf-val" id="pcHostIp">192.168.137.1</div>
           </div>
           <div class="proxy-field hi">
-            <div class="pf-lbl" data-i18n="px_port_lbl">Port Number</div>
+            <div class="pf-lbl" data-i18n="px_port_lbl">4. Port Number</div>
             <div class="pf-val" id="pcPort">8080</div>
           </div>
         </div>
-        <div class="subtitle" style="font-size: 0.79rem; margin-top: 8px; color: #dbeafe;">
-          <strong>Then:</strong> Dismiss keyboard &rarr; scroll down &rarr; tap <strong>Connect</strong> &rarr; press <strong>Circle (&cir;)</strong> back to the start screen &rarr; press <strong>PS button</strong> (or tap PS icon) &rarr; <strong>Sign In Manually</strong> &rarr; tap <strong>Jailbreak</strong> ONCE.
+        <div class="live-stage-sub" style="color: #dbeafe; margin-top: 11px; line-height: 1.55;" data-i18n-html="px_portal_order">
+          Set <strong>Security Method &rarr; WPA-Personal/WPA2-Personal</strong> and <strong>Proxy Server &rarr; Use</strong> (leave IP, Hidden Network, and MAC at defaults), dismiss keyboard, scroll down, and tap <strong>Connect</strong>.
         </div>
-        <div class="messup-box">
-          <strong class="messup-head">Watch out: This is the #1 spot people mess up</strong>
-          <ul>
-            <li><strong>Do NOT tap your Wi-Fi name directly</strong> on the Portal scan list. Scroll all the way to the <strong>bottom</strong> and tap <strong>Set Up Manually</strong> so Proxy = Use is applied.</li>
-            <li>Tap <strong>Jailbreak</strong> only <strong>ONCE</strong> and wait ~20-60 seconds.</li>
-          </ul>
-        </div>
-        <div class="checkpoint-box adv-only">
-          <strong>What you should see on your Portal:</strong> Instead of Sony's normal sign-in screen, you'll see a <strong>Jailbreak</strong> button. Tap it <strong>ONCE</strong> and wait ~10-30 seconds for PortALL to connect automatically.
+        <div class="live-stage-sub" style="color: var(--amber-text); margin-top: 7px;" data-i18n-html="px_tap_warn">
+          <strong>Tip:</strong> Do not tap the Wi-Fi name directly in the scan list. Always scroll to the bottom and use <strong>Set Up Manually</strong> so the proxy is saved.
         </div>
       </div>
 
@@ -7605,7 +7719,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <div class="modal-backdrop hidden" id="hotspotStartModal" onclick="if(event.target===this)closeHotspotStartModal()">
   <div class="modal-card" style="border-color: var(--amber-border); max-width: 490px;">
     <h2 style="color: var(--amber-text);" data-i18n="modal_hs_title">Start Offline Wi-Fi Hotspot?</h2>
-    <p class="subtitle" style="font-size: 0.88rem; color: #e2e8f0; margin-top: 8px; line-height: 1.55;" data-i18n-html="modal_hs_body">
+    <p id="hotspotModalBody" class="subtitle" style="font-size: 0.88rem; color: #e2e8f0; margin-top: 8px; line-height: 1.55;" data-i18n-html="modal_hs_body">
       Starting the <strong><code>PortALL</code></strong> hotspot will temporarily pause this PC's regular Wi-Fi while the hotspot runs. Your regular Wi-Fi reconnects automatically as soon as you stop it.
     </p>
     <div class="row" style="justify-content: flex-end; gap: 8px; margin-top: 16px;">
@@ -7635,6 +7749,7 @@ const TOKEN = "__TOKEN__";
 let currentView = "home";
 let setupMode = null;
 let logCursor = 0;
+let pollBusy = false;
 let preflight = null;
 let selectedAppIds = new Set(); // Populated automatically with Portal Launcher in Guided Temporary Root
 let userTouchedPortalLauncher = false;
@@ -8842,12 +8957,12 @@ function toggleGuidedSafeConn() {
 function syncWifiDropNotice() {
   const btn = document.getElementById("btnLaunchMode");
   const pmode = (preflight && preflight.platform_mode) || "linux";
-  const isLinuxAp = (pmode === "linux") && (
-    ((setupMode === "temp_root" || setupMode === "unlock") && !optUseProxy) ||
-    (setupMode === "safe_update_600" && optSafeUpdateConn === "ap")
+  const isHotspot = (
+    ((pmode === "linux" || pmode === "windows" || pmode === "wsl2") && (setupMode === "temp_root" || setupMode === "unlock") && !optUseProxy) ||
+    (pmode === "linux" && setupMode === "safe_update_600" && optSafeUpdateConn === "ap")
   );
   if (btn && (setupMode === "temp_root" || setupMode === "unlock")) {
-    if (isLinuxAp) {
+    if (isHotspot) {
       btn.textContent = t("cfg_start_hotspot");
     } else {
       btn.textContent = (setupMode === "temp_root") ? t("cfg_start_temp") : t("cfg_start_unlock");
@@ -9637,10 +9752,11 @@ function renderSetupMessupBox() {
   const isSimple = (currentUiMode !== "advanced");
   const pmode = (preflight && preflight.platform_mode) || "linux";
   const isDirectLinuxAp = (pmode === "linux" && !optUseProxy);
+  const isGuidedHotspot = ((pmode === "linux" || pmode === "windows" || pmode === "wsl2") && !optUseProxy);
   let tempRootTip = "";
   if (isSimple) {
     // Just-in-time: Offline Hotspot steps & Stop warning appear right when needed on Page 3.
-    tempRootTip = isDirectLinuxAp
+    tempRootTip = isGuidedHotspot
       ? ""
       : `<strong class="messup-head">${esc(t("cfg_watch_out"))}</strong>
         <ul><li>${t("cfg_tr_px_1")}</li></ul>`;
@@ -9814,12 +9930,23 @@ async function uploadWidevineBin(input) {
   }
 }
 
-async function _executeLaunchPayload(payload) {
+async function _executeLaunchPayload(payload, isRetry=false) {
   lastLaunchPayload = JSON.parse(JSON.stringify(payload));
   logCursor = 0;
   psnHelperAutoOpened = false;
   lastExploitStage = "";
-  document.getElementById("logBox").innerHTML = "";
+  const logBox = document.getElementById("logBox");
+  if (logBox) {
+    if (isRetry && logBox.childElementCount > 0) {
+      const div = document.createElement("div");
+      div.className = "log-line log-warn";
+      div.textContent = "--- Retry ---";
+      logBox.appendChild(div);
+      logBox.scrollTop = logBox.scrollHeight;
+    } else {
+      logBox.innerHTML = "";
+    }
+  }
   document.getElementById("gateAck").checked = false;
   const helper = document.getElementById("psnSignoutHelper");
   if (helper) helper.open = false;
@@ -9875,9 +10002,13 @@ async function launchConfiguredMode() {
     ((setupMode === "temp_root" || setupMode === "unlock") && !payload.options.use_proxy) ||
     (setupMode === "safe_update_600" && !payload.options.use_proxy)
   );
-  if (willStartLinuxAp) {
+  const willStartWinHotspot = (pmode === "windows" || pmode === "wsl2") &&
+    (setupMode === "temp_root" || setupMode === "unlock") && !payload.options.use_proxy;
+  if (willStartLinuxAp || willStartWinHotspot) {
     pendingLaunchPayload = payload;
     const m = document.getElementById("hotspotStartModal");
+    const mBody = document.getElementById("hotspotModalBody");
+    if (mBody) mBody.innerHTML = willStartWinHotspot ? t("modal_hs_win_body") : t("modal_hs_body");
     if (m) {
       m.classList.remove("hidden");
       return;
@@ -9891,7 +10022,7 @@ async function retryLastSession() {
     showView("setup");
     return;
   }
-  await _executeLaunchPayload(lastLaunchPayload);
+  await _executeLaunchPayload(lastLaunchPayload, true);
 }
 
 async function copyGsfId() {
@@ -10323,15 +10454,20 @@ const I18N = {
     st_done: "Complete",
     st_stopped: "Stopped",
     st_error: "Stopped (Error)",
-    px_title: "Enter These Exact Values on Your PlayStation Portal",
+    px_title: "Connect Your Portal via Set Up Manually",
     px_saved: "Saved Across Reboots",
-    px_sub: "On Portal: <strong>Settings &rarr; Network &rarr; Set Up Internet Connection &rarr; scroll to the bottom &rarr; Set Up Manually</strong> (do <em>not</em> tap your Wi-Fi name directly).",
-    px_ssid_lbl: "SSID (Wi-Fi Network)",
+    px_badge_win_hs: "100% Offline (Air-Gapped)",
+    px_sub: "On your Portal: <strong>Settings &rarr; Network &rarr; Set Up Internet Connection &rarr; scroll to the bottom &rarr; Set Up Manually</strong>.",
+    px_ssid_lbl: "1. SSID",
+    px_pwd_only_lbl: "2. Password",
+    px_addr_only_lbl: "3. Address",
     px_sec_lbl: "Security",
     px_pwd_lbl: "Password & IP / DNS",
     px_srv_lbl: "Proxy Server",
     px_addr_lbl: "Proxy Address",
-    px_port_lbl: "Port Number",
+    px_port_lbl: "4. Port Number",
+    px_portal_order: "Set <strong>Security Method &rarr; WPA-Personal/WPA2-Personal</strong> and <strong>Proxy Server &rarr; Use</strong> (leave IP, Hidden Network, and MAC at defaults), dismiss keyboard, scroll down, and tap <strong>Connect</strong>.",
+    px_tap_warn: "<strong>Tip:</strong> Do not tap the Wi-Fi name directly in the scan list. Always scroll to the bottom and use <strong>Set Up Manually</strong> so the proxy is saved.",
     ap_title: "Connect Your PlayStation Portal to This Hotspot",
     ap_badge_off: "100% Offline • No Password",
     ap_badge_safe: "Safe 6.0.0 Proxy • No Password",
@@ -10347,11 +10483,13 @@ const I18N = {
     cfg_ul_jit_pre: "Charge your Portal to <strong>60% or higher</strong> and have a <strong>data USB-C cable</strong> nearby. PortALL will pause and check your Portal automatically before anything permanent happens.",
     modal_hs_title: "Start Offline Wi-Fi Hotspot?",
     modal_hs_body: "Starting the <strong><code>PortALL</code></strong> hotspot will temporarily pause this PC's regular Wi-Fi while the hotspot runs. Your regular Wi-Fi reconnects automatically as soon as you stop it.",
+    modal_hs_win_body: "Starting the <strong><code>PortALL</code></strong> Windows Hotspot (100% offline, internet sharing disabled). If you run a VPN like <strong>Tailscale</strong>, pause it first so your Portal gets a local IP cleanly.",
     modal_stop_title: "Wait: Is Your Portal Turned Off?",
     modal_stop_body: "Stopping the hotspot while your Portal is still awake can let it auto-reconnect to saved home Wi-Fi and download Sony <code>8.0.0+</code>. Turn off your Portal first (hold <strong>Power ~3s &rarr; Turn Off</strong> and wait for the screen to go black).",
     modal_keep_running: "Keep Running",
     modal_stop_anyway: "Stop Hotspot Anyway",
     btn_stop_safe_now: "Stop Hotspot & Restore Wi-Fi",
+    btn_stop_hs_safe_win: "Stop Hotspot",
     portal_off_safe: "✓ Portal disconnected (safe to stop hotspot now).",
     portal_still_on: "Portal is still connected to PortALL Wi-Fi. Turn it off first, or stop anyway.",
     tr_done_finish_title: "Finished Playing?",
@@ -10644,15 +10782,20 @@ const I18N = {
     st_done: "完了",
     st_stopped: "停止",
     st_error: "エラーで停止",
-    px_title: "PlayStation Portal に以下の値をそのまま入力してください",
+    px_title: "Portal の「手動設定」で接続してください",
     px_saved: "再起動後も保持",
-    px_sub: "Portal で <strong>設定 &rarr; ネットワーク &rarr; インターネット接続を設定 &rarr; 一番下の「手動設定」</strong> を開いてください（SSIDを直接タップしない）。",
-    px_ssid_lbl: "SSID（Wi-Fi名）",
+    px_badge_win_hs: "完全オフライン（エアギャップ）",
+    px_sub: "Portal で <strong>設定 &rarr; ネットワーク &rarr; インターネット接続を設定 &rarr; 一番下の「手動設定」</strong> を開いてください。",
+    px_ssid_lbl: "1. SSID",
+    px_pwd_only_lbl: "2. パスワード",
+    px_addr_only_lbl: "3. アドレス",
     px_sec_lbl: "セキュリティ",
     px_pwd_lbl: "パスワード・IP / DNS",
     px_srv_lbl: "プロキシサーバー",
     px_addr_lbl: "プロキシアドレス",
-    px_port_lbl: "ポート番号",
+    px_port_lbl: "4. ポート番号",
+    px_portal_order: "<strong>セキュリティ方式 &rarr; WPA-Personal/WPA2-Personal</strong>、<strong>プロキシサーバー &rarr; 使う</strong> に設定し（IP・非公開ネットワーク・MAC は初期値のまま）、キーボードを閉じて下へスクロールし <strong>接続</strong> をタップしてください。",
+    px_tap_warn: "<strong>ヒント：</strong> 一覧から Wi-Fi 名を直接タップせず、必ず一番下の <strong>手動設定</strong> から入力してプロキシを適用してください。",
     ap_title: "PlayStation Portal をこのホットスポットに接続してください",
     ap_badge_off: "完全オフライン • パスワード不要",
     ap_badge_safe: "安全な 6.0.0 プロキシ • パスワード不要",
@@ -10668,11 +10811,13 @@ const I18N = {
     cfg_ul_jit_pre: "Portal を <strong>60% 以上</strong>に充電し、<strong>データ通信対応 USB-C ケーブル</strong>を手元に用意してください。恒久的な変更の前に PortALL が自動で安全確認のため一時停止します。",
     modal_hs_title: "オフライン Wi-Fi ホットスポットを開始しますか？",
     modal_hs_body: "<strong><code>PortALL</code></strong> ホットスポットを開始すると、稼働中は PC の通常 Wi-Fi が一時停止します。ホットスポットを停止すると自動で元の Wi-Fi に再接続します。",
+    modal_hs_win_body: "<strong><code>PortALL</code></strong> Windows ホットスポットを開始します（完全オフライン、インターネット共有は無効）。<strong>Tailscale</strong> などの VPN を使っている場合は、Portal がローカル IP を取得できるよう先に一時停止してください。",
     modal_stop_title: "確認：Portal の電源を切りましたか？",
     modal_stop_body: "Portal の電源が入ったままホットスポットを停止すると、自宅 Wi-Fi に自動接続して Sony <code>8.0.0+</code> をダウンロードする恐れがあります。先に Portal の電源を切り（<strong>電源長押し ~3秒 &rarr; 電源を切る</strong>）、画面が消えるのを待ってください。",
     modal_keep_running: "そのまま続ける",
     modal_stop_anyway: "このまま停止する",
     btn_stop_safe_now: "ホットスポットを停止して Wi-Fi 復帰",
+    btn_stop_hs_safe_win: "ホットスポットを停止",
     portal_off_safe: "✓ Portal の切断を確認しました（安全に停止できます）。",
     portal_still_on: "Portal はまだ PortALL Wi-Fi に接続中です。先に電源を切るか、このまま停止してください。",
     tr_done_finish_title: "遊び終わりましたか？",
@@ -10965,15 +11110,20 @@ const I18N = {
     st_done: "Completado",
     st_stopped: "Detenido",
     st_error: "Detenido (Error)",
-    px_title: "Introduce estos valores exactos en tu PlayStation Portal",
+    px_title: "Conecta tu Portal con Configurar manualmente",
     px_saved: "Se guarda al reiniciar",
-    px_sub: "En la Portal: <strong>Ajustes &rarr; Red &rarr; Configurar conexión &rarr; baja al final &rarr; Configurar manualmente</strong> (no toques el Wi-Fi directamente).",
-    px_ssid_lbl: "SSID (Red Wi-Fi)",
+    px_badge_win_hs: "100% Sin conexión (Aislado)",
+    px_sub: "En tu Portal: <strong>Ajustes &rarr; Red &rarr; Configurar conexión a Internet &rarr; baja al final &rarr; Configurar manualmente</strong>.",
+    px_ssid_lbl: "1. SSID",
+    px_pwd_only_lbl: "2. Contraseña",
+    px_addr_only_lbl: "3. Dirección",
     px_sec_lbl: "Seguridad",
     px_pwd_lbl: "Contraseña e IP / DNS",
     px_srv_lbl: "Servidor Proxy",
     px_addr_lbl: "Dirección Proxy",
-    px_port_lbl: "Puerto",
+    px_port_lbl: "4. Número de puerto",
+    px_portal_order: "Pon <strong>Método de seguridad &rarr; WPA-Personal/WPA2-Personal</strong> y <strong>Servidor proxy &rarr; Usar</strong> (deja IP, Red oculta y MAC por defecto), cierra el teclado, baja y toca <strong>Conectar</strong>.",
+    px_tap_warn: "<strong>Consejo:</strong> No toques el nombre Wi-Fi directamente en la lista. Baja siempre hasta el final y usa <strong>Configurar manualmente</strong> para guardar el proxy.",
     ap_title: "Conecta tu PlayStation Portal a este Hotspot",
     ap_badge_off: "100% Sin conexión • Sin contraseña",
     ap_badge_safe: "Proxy seguro 6.0.0 • Sin contraseña",
@@ -10989,11 +11139,13 @@ const I18N = {
     cfg_ul_jit_pre: "Carga tu Portal al <strong>60% o más</strong> y ten cerca un <strong>cable USB-C de datos</strong>. PortALL hará una pausa de verificación automática antes de cualquier cambio permanente.",
     modal_hs_title: "¿Iniciar Hotspot Wi-Fi Offline?",
     modal_hs_body: "Al iniciar el hotspot <strong><code>PortALL</code></strong> se pausará temporalmente el Wi-Fi normal de este PC. Tu Wi-Fi volverá a conectarse automáticamente al detenerlo.",
+    modal_hs_win_body: "Se iniciará el hotspot de Windows <strong><code>PortALL</code></strong> (100% sin conexión, internet compartido desactivado). Si usas una VPN como <strong>Tailscale</strong>, páusala primero para que tu Portal reciba una IP local.",
     modal_stop_title: "Espera: ¿Apagaste tu Portal?",
     modal_stop_body: "Si detienes el hotspot con el Portal encendido, podría reconectarse a tu Wi-Fi de casa y descargar Sony <code>8.0.0+</code>. Apaga tu Portal primero (mantén <strong>Power ~3s &rarr; Apagar</strong> y espera a que la pantalla se apague).",
     modal_keep_running: "Seguir activo",
     modal_stop_anyway: "Detener de todos modos",
     btn_stop_safe_now: "Detener Hotspot y Restaurar Wi-Fi",
+    btn_stop_hs_safe_win: "Detener Hotspot",
     portal_off_safe: "✓ Portal desconectado (ya puedes detener el hotspot con seguridad).",
     portal_still_on: "El Portal sigue conectado al Wi-Fi PortALL. Apágalo primero o detén el hotspot de todos modos.",
     tr_done_finish_title: "¿Terminaste de jugar?",
@@ -11286,15 +11438,20 @@ const I18N = {
     st_done: "Terminé",
     st_stopped: "Arrêté",
     st_error: "Arrêté (Erreur)",
-    px_title: "Entrez ces valeurs exactes sur votre PlayStation Portal",
+    px_title: "Connectez votre Portal via Configurer manuellement",
     px_saved: "Conservé au redémarrage",
-    px_sub: "Sur la Portal : <strong>Paramètres &rarr; Réseau &rarr; Configurer &rarr; tout en bas &rarr; Configurer manuellement</strong>.",
-    px_ssid_lbl: "SSID (Réseau Wi-Fi)",
+    px_badge_win_hs: "100% Hors-ligne (Isolé)",
+    px_sub: "Sur votre Portal : <strong>Paramètres &rarr; Réseau &rarr; Configurer la connexion Internet &rarr; tout en bas &rarr; Configurer manuellement</strong>.",
+    px_ssid_lbl: "1. SSID",
+    px_pwd_only_lbl: "2. Mot de passe",
+    px_addr_only_lbl: "3. Adresse",
     px_sec_lbl: "Sécurité",
     px_pwd_lbl: "Mot de passe & IP / DNS",
     px_srv_lbl: "Serveur Proxy",
     px_addr_lbl: "Adresse Proxy",
-    px_port_lbl: "Port",
+    px_port_lbl: "4. Numéro de port",
+    px_portal_order: "Réglez <strong>Méthode de sécurité &rarr; WPA-Personal/WPA2-Personal</strong> et <strong>Serveur proxy &rarr; Utiliser</strong> (laissez IP, Réseau masqué et MAC par défaut), fermez le clavier, descendez et touchez <strong>Se connecter</strong>.",
+    px_tap_warn: "<strong>Astuce :</strong> Ne touchez pas directement le nom Wi-Fi dans la liste. Descendez toujours tout en bas et utilisez <strong>Configurer manuellement</strong> pour enregistrer le proxy.",
     ap_title: "Connectez votre PlayStation Portal à ce Hotspot",
     ap_badge_off: "100% Hors-ligne • Sans mot de passe",
     ap_badge_safe: "Proxy sûr 6.0.0 • Sans mot de passe",
@@ -11310,11 +11467,13 @@ const I18N = {
     cfg_ul_jit_pre: "Chargez votre Portal à <strong>60% ou plus</strong> et gardez un <strong>câble USB-C de données</strong> à portée de main. PortALL fera une pause de vérification automatique avant toute modification permanente.",
     modal_hs_title: "Démarrer le Hotspot Wi-Fi Hors Ligne ?",
     modal_hs_body: "Le démarrage du hotspot <strong><code>PortALL</code></strong> mettra temporairement en pause le Wi-Fi normal de ce PC. Votre Wi-Fi se reconnectera automatiquement dès que vous l'arrêterez.",
+    modal_hs_win_body: "Démarrage du hotspot Windows <strong><code>PortALL</code></strong> (100% hors-ligne, partage internet désactivé). Si vous utilisez un VPN comme <strong>Tailscale</strong>, mettez-le en pause d'abord pour que votre Portal obtienne une IP locale.",
     modal_stop_title: "Attendez : votre Portal est-il éteint ?",
     modal_stop_body: "Arrêter le hotspot alors que le Portal est encore allumé peut lui permettre de se reconnecter à votre Wi-Fi domestique et de télécharger Sony <code>8.0.0+</code>. Éteignez d'abord le Portal (<strong>Power ~3s &rarr; Éteindre</strong> et attendez l'écran noir).",
     modal_keep_running: "Laisser actif",
     modal_stop_anyway: "Arrêter quand même",
     btn_stop_safe_now: "Arrêter le Hotspot et Rétablir le Wi-Fi",
+    btn_stop_hs_safe_win: "Arrêter le Hotspot",
     portal_off_safe: "✓ Portal déconnecté (vous pouvez arrêter le hotspot en toute sécurité).",
     portal_still_on: "Le Portal est encore connecté au Wi-Fi PortALL. Éteignez-le d'abord ou arrêtez quand même.",
     tr_done_finish_title: "Fini de jouer ?",
@@ -11607,15 +11766,20 @@ const I18N = {
     st_done: "Hoàn tất",
     st_stopped: "Đã dừng",
     st_error: "Đã dừng (Lỗi)",
-    px_title: "Nhập chính xác các giá trị sau lên PlayStation Portal",
+    px_title: "Kết nối Portal bằng Thiết lập thủ công",
     px_saved: "Tự lưu sau khi khởi động lại",
-    px_sub: "Trên Portal: <strong>Cài đặt &rarr; Mạng &rarr; Thiết lập kết nối &rarr; kéo xuống cuối &rarr; Thiết lập thủ công</strong>.",
-    px_ssid_lbl: "SSID (Tên Wi-Fi)",
+    px_badge_win_hs: "100% Offline (Cách ly hoàn toàn)",
+    px_sub: "Trên Portal: <strong>Cài đặt &rarr; Mạng &rarr; Thiết lập kết nối Internet &rarr; kéo xuống cuối &rarr; Thiết lập thủ công</strong>.",
+    px_ssid_lbl: "1. SSID",
+    px_pwd_only_lbl: "2. Mật khẩu",
+    px_addr_only_lbl: "3. Địa chỉ",
     px_sec_lbl: "Bảo mật",
     px_pwd_lbl: "Mật khẩu & IP / DNS",
     px_srv_lbl: "Máy chủ Proxy",
     px_addr_lbl: "Địa chỉ Proxy",
-    px_port_lbl: "Cổng (Port)",
+    px_port_lbl: "4. Số cổng",
+    px_portal_order: "Chọn <strong>Phương thức bảo mật &rarr; WPA-Personal/WPA2-Personal</strong> và <strong>Máy chủ Proxy &rarr; Sử dụng</strong> (giữ nguyên mặc định IP, Mạng ẩn và MAC), ẩn bàn phím, kéo xuống rồi chạm <strong>Kết nối</strong>.",
+    px_tap_warn: "<strong>Mẹo:</strong> Không chạm trực tiếp vào tên Wi-Fi trong danh sách. Luôn kéo xuống cuối và chọn <strong>Thiết lập thủ công</strong> để lưu proxy.",
     ap_title: "Kết nối PlayStation Portal vào Hotspot này",
     ap_badge_off: "100% Offline • Không mật khẩu",
     ap_badge_safe: "Proxy 6.0.0 An Toàn • Không mật khẩu",
@@ -11631,11 +11795,13 @@ const I18N = {
     cfg_ul_jit_pre: "Sạc Portal từ <strong>60% trở lên</strong> và chuẩn bị sẵn <strong>cáp USB-C truyền dữ liệu</strong>. PortALL sẽ tự tạm dừng kiểm tra an toàn trước khi thay đổi vĩnh viễn.",
     modal_hs_title: "Bật Điểm Phát Wi-Fi Offline?",
     modal_hs_body: "Bật hotspot <strong><code>PortALL</code></strong> sẽ tạm ngắt Wi-Fi thường của máy tính này trong lúc chạy. Wi-Fi thường sẽ tự kết nối lại ngay khi bạn dừng hotspot.",
+    modal_hs_win_body: "Đang bật điểm phát Windows <strong><code>PortALL</code></strong> (100% offline, đã tắt chia sẻ internet). Nếu bạn đang bật VPN như <strong>Tailscale</strong>, hãy tạm dừng trước để Portal nhận được IP nội bộ.",
     modal_stop_title: "Khoan: Bạn Đã Tắt Nguồn Portal Chưa?",
     modal_stop_body: "Dừng hotspot khi Portal vẫn đang bật có thể khiến máy tự kết nối lại Wi-Fi nhà và tải Sony <code>8.0.0+</code>. Hãy tắt Portal trước (giữ <strong>Nguồn ~3 giây &rarr; Tắt nguồn</strong> và chờ màn hình tắt hẳn).",
     modal_keep_running: "Tiếp tục chạy",
     modal_stop_anyway: "Vẫn dừng Hotspot",
     btn_stop_safe_now: "Dừng Hotspot & Khôi Phục Wi-Fi",
+    btn_stop_hs_safe_win: "Dừng Hotspot",
     portal_off_safe: "✓ Portal đã ngắt kết nối (an toàn để dừng hotspot ngay).",
     portal_still_on: "Portal vẫn đang kết nối Wi-Fi PortALL. Hãy tắt Portal trước hoặc vẫn dừng.",
     tr_done_finish_title: "Chơi xong rồi?",
@@ -11928,15 +12094,20 @@ const I18N = {
     st_done: "已完成",
     st_stopped: "已停止",
     st_error: "已停止（出错）",
-    px_title: "请在 PlayStation Portal 上准确填写以下参数",
+    px_title: "通过「手动设置」连接您的 Portal",
     px_saved: "重启后仍会保留",
-    px_sub: "在 Portal 上进入 <strong>设置 &rarr; 网络 &rarr; 设置互联网连接 &rarr; 滑到最底部 &rarr; 手动设置</strong>（切勿直接点 Wi-Fi 名称）。",
-    px_ssid_lbl: "SSID（Wi-Fi 名称）",
+    px_badge_win_hs: "100% 离线（物理隔离）",
+    px_sub: "在 Portal 上进入 <strong>设置 &rarr; 网络 &rarr; 设置互联网连接 &rarr; 滑到最底部 &rarr; 手动设置</strong>。",
+    px_ssid_lbl: "1. SSID",
+    px_pwd_only_lbl: "2. 密码",
+    px_addr_only_lbl: "3. 地址",
     px_sec_lbl: "安全性",
     px_pwd_lbl: "密码与 IP / DNS",
     px_srv_lbl: "代理服务器",
     px_addr_lbl: "代理地址",
-    px_port_lbl: "端口号",
+    px_port_lbl: "4. 端口号",
+    px_portal_order: "将 <strong>安全方式 &rarr; WPA-Personal/WPA2-Personal</strong> 且 <strong>代理服务器 &rarr; 使用</strong>（IP、隐藏网络和 MAC 保持默认），收起键盘后滑到底部点击 <strong>连接</strong>。",
+    px_tap_warn: "<strong>提示：</strong> 请勿在列表中直接点击 Wi-Fi 名称。务必滑到最底部使用 <strong>手动设置</strong>，代理才会生效。",
     ap_title: "请将 PlayStation Portal 连接到此热点",
     ap_badge_off: "100% 离线 • 无密码",
     ap_badge_safe: "安全 6.0.0 代理 • 无密码",
@@ -11952,11 +12123,13 @@ const I18N = {
     cfg_ul_jit_pre: "请将 Portal 充电至 <strong>60% 以上</strong>，并准备一根<strong>支持数据传输的 USB-C 线</strong>。在执行任何永久更改前，PortALL 会自动暂停并进行安全检查。",
     modal_hs_title: "启动离线 Wi-Fi 热点？",
     modal_hs_body: "启动 <strong><code>PortALL</code></strong> 热点期间会暂时暂停本机的常规 Wi-Fi。停止热点后，本机常规 Wi-Fi 会自动重新连接。",
+    modal_hs_win_body: "即将启动 <strong><code>PortALL</code></strong> Windows 热点（100% 离线，已禁用网络共享）。如果您正在运行 <strong>Tailscale</strong> 等 VPN，请先暂停，以确保 Portal 正常获取局域网 IP。",
     modal_stop_title: "确认：您的 Portal 已关机吗？",
     modal_stop_body: "如果在 Portal 仍开机的情况下停止热点，它可能会自动连回家中 Wi-Fi 并下载 Sony <code>8.0.0+</code>。请先关闭 Portal（长按<strong>电源键 ~3 秒 &rarr; 关机</strong>并等待黑屏）。",
     modal_keep_running: "保持运行",
     modal_stop_anyway: "仍然停止热点",
     btn_stop_safe_now: "停止热点并恢复 Wi-Fi",
+    btn_stop_hs_safe_win: "停止热点",
     portal_off_safe: "✓ 已检测到 Portal 断开连接（现在可以安全停止热点）。",
     portal_still_on: "Portal 仍连接在 PortALL Wi-Fi 上。请先关机，或选择仍然停止。",
     tr_done_finish_title: "玩完了吗？",
@@ -12091,6 +12264,8 @@ function syncPrepBar(elId, msg, tone, busy) {
 }
 
 async function pollState() {
+  if (pollBusy) return;
+  pollBusy = true;
   try {
     const s = await api("/api/state?since=" + logCursor);
 
@@ -12168,14 +12343,15 @@ async function pollState() {
     }
 
     const stopBtn = document.getElementById("btnStopSession");
-    const safeToStopAp = !!(s.status === "temp_root_ready" && !s.use_proxy && s.portal_wifi_connected === false);
+    const isWinHs = !!(s.wifi_info && s.wifi_info.is_win_hotspot);
+    const safeToStopAp = !!(s.status === "temp_root_ready" && (!s.use_proxy || isWinHs) && s.portal_wifi_connected === false);
     stopBtn.className = (safeToStopAp ? "sage small" : "danger small") + (active ? "" : " hidden");
     if (safeToStopAp) {
-      stopBtn.textContent = "✓ " + t("btn_stop_safe_now");
+      stopBtn.textContent = "✓ " + t(isWinHs ? "btn_stop_hs_safe_win" : "btn_stop_safe_now");
     } else if (s.mode === "safe_update_600") {
       stopBtn.textContent = s.use_proxy ? t("btn_stop_px_done") : t("btn_stop_ap_done");
     } else if (s.mode === "temp_root" || s.mode === "unlock") {
-      stopBtn.textContent = s.use_proxy ? t("btn_stop_px") : t("btn_stop_ap");
+      stopBtn.textContent = (s.use_proxy && !isWinHs) ? t("btn_stop_px") : t("btn_stop_ap");
     } else {
       stopBtn.textContent = t("cancel");
     }
@@ -12309,22 +12485,20 @@ async function pollState() {
 
     const pCard = document.getElementById("proxyCheatCard");
     if (pCard) {
-      const showProxyCard = !!(s.use_proxy && s.status === "waiting_portal" && s.proxy_addr && !s.portal_ip);
       pCard.classList.toggle("hidden", !showProxyCard);
       if (showProxyCard) {
         const [pHost, pPort] = String(s.proxy_addr).split(":");
         const wi = s.wifi_info || {};
+        const badgeEl = document.getElementById("pcBadge");
+        if (badgeEl) badgeEl.textContent = wi.is_win_hotspot ? t("px_badge_win_hs") : t("px_saved");
         document.getElementById("pcSsid").textContent = wi.connected_wifi && wi.ssid
           ? wi.ssid
-          : "Your router's Wi-Fi name (PC is on Ethernet)";
-        document.getElementById("pcSec").textContent = wi.connected_wifi && wi.security
-          ? wi.security
-          : "WPA2-PSK (your router's Wi-Fi security)";
+          : "Your router's Wi-Fi name";
         const pwdEl = document.getElementById("pcPwdInfo");
         if (pwdEl) {
-          pwdEl.textContent = wi.is_win_hotspot
-            ? "Your Windows Mobile Hotspot password • IP & DNS: Automatic"
-            : "Your Wi-Fi password • IP & DNS: Automatic";
+          pwdEl.textContent = wi.passphrase
+            ? wi.passphrase
+            : (wi.is_win_hotspot ? "Windows Mobile Hotspot password" : "Your Wi-Fi password");
         }
         document.getElementById("pcHostIp").textContent = pHost || s.proxy_addr;
         document.getElementById("pcPort").textContent = pPort || "8080";
@@ -12547,6 +12721,8 @@ async function pollState() {
     }
   } catch (e) {
     // Ignore transient poll errors
+  } finally {
+    pollBusy = false;
   }
 }
 
@@ -12796,7 +12972,10 @@ class WizardHandler(BaseHTTPRequestHandler):
                 ENGINE.play_protect_event.set()
                 self._send_json(200, {"ok": True})
             elif parsed.path == "/api/stop":
-                ENGINE.stop_all()
+                if ENGINE.win_hotspot and ENGINE.win_hotspot.active:
+                    threading.Thread(target=ENGINE.stop_all, daemon=True).start()
+                else:
+                    ENGINE.stop_all()
                 self._send_json(200, {"ok": True})
             elif parsed.path == "/api/unlock_decision":
                 if ENGINE.status != "confirm_unlock":

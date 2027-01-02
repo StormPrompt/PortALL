@@ -50,9 +50,25 @@ timeout /t 2 >nul
 goto :MENU
 
 :RUN_NATIVE
+net session >nul 2>&1
+if not errorlevel 1 goto :NATIVE_ELEVATED
+echo [*] Requesting Administrator permission once (so Offline Hotspot never pops UAC again)...
+powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList '--native' -Verb RunAs"
+exit /b 0
+
+:NATIVE_ELEVATED
 echo.
 echo [*] Checking Python 3...
 set "PY_CMD="
+py -3 -c "import sys; raise SystemExit(0 if sys.version_info[0]>=3 and sys.platform=='win32' else 1)" >nul 2>&1
+if not errorlevel 1 set "PY_CMD=py -3"
+if defined PY_CMD goto :LAUNCH_NATIVE
+python -c "import sys; raise SystemExit(0 if sys.version_info[0]>=3 and sys.platform=='win32' else 1)" >nul 2>&1
+if not errorlevel 1 set "PY_CMD=python"
+if defined PY_CMD goto :LAUNCH_NATIVE
+python3 -c "import sys; raise SystemExit(0 if sys.version_info[0]>=3 and sys.platform=='win32' else 1)" >nul 2>&1
+if not errorlevel 1 set "PY_CMD=python3"
+if defined PY_CMD goto :LAUNCH_NATIVE
 py -3 -c "import sys; raise SystemExit(0 if sys.version_info[0]>=3 else 1)" >nul 2>&1
 if not errorlevel 1 set "PY_CMD=py -3"
 if defined PY_CMD goto :LAUNCH_NATIVE
