@@ -16,8 +16,12 @@ A normal PlayStation Portal only streams from your PS5. **PortALL** is a free lo
 
 ### Will my PlayStation Portal work?
 1. **Model:** Original **16 GB** PlayStation Portal (`CFI-Y1000`, `CFI-Y1001`, or `CFI-Y1016`). Newer 128 GB models are **not** supported and are blocked automatically.
-2. **Firmware version:** Must be **`7.3.0` or earlier**. Check on your Portal under **Settings > System > System Software > System Software Information**. Portals already updated to **`8.0.0` or newer** do **not** work yet.
+2. **Firmware version:** Must be **`7.3.0` or earlier**. Check on your Portal under **Settings > System > System Software > Device Information** (look at **System Software** in the top-right). Portals already updated to **`8.0.0` or newer** do **not** work yet.
 3. **Computer:** Windows 10/11, Linux (or a Linux Mint Live USB), or macOS (for Temporary Root & USB tools).
+
+> [!IMPORTANT]
+> - **Before you turn on a powered-off Portal:** If your Portal already has your home Wi-Fi saved, **turn off your router/Wi-Fi first** (or walk far out of Wi-Fi range) before powering it on, then go to **Settings > Network** and forget all saved Wi-Fi networks so Sony cannot auto-update it to `8.0.0+`.
+> - **Already signed into PSN before going offline?** Sign out of PSN on your Portal first so **Sign In Manually** appears (or open **Settings > System > System Software > Legal Notices > Other Documents** to trigger the browser).
 
 > [!CAUTION]
 > - **Disclaimer:** Unofficial community tool, not affiliated with Sony or PlayStation. Use at your own risk. Permanent Unlock or flashing firmware can cause data loss, void your warranty, or permanently brick the device.
@@ -93,7 +97,7 @@ python3 portall.py --port 8765 --no-browser   # Custom port / don't auto-open br
 | **Temporary Root** | Stock `6.0.0-7.3.0` • RAM-Only | **Tested** | Zero-brick-risk RAM-only root on **Windows 10/11, macOS, and Linux** (air-gapped offline proxy or Linux `PortALL` Wi-Fi AP). Restores internal DualSense USB hub (`hubPowerCtrl=0`), installs/launches APKs over Wi-Fi, and supports optional [qRemoteLan](https://github.com/hydraxis0/qRemoteLan) (in Advanced Mode). Reverts cleanly on reboot. |
 | **Permanent Unlock** | Stock `6.0.0-7.3.0` • Bootloader | **Untested*** | Offline `8.0.0.pup` decrypt via `adb reverse`, model and battery (`>=60%`) checks plus `qhen_unlock --dry-run` at the mandatory Step 7 Safety Gate, bootloader unlock, Android 15 GSI build, and automatic USB Recovery sideload. |
 | **Safe Update to 6.0.0** | Stock `<6.0.0` • Online Proxy | **Untested** | Optional first step only for factory Portals below `6.0.0` (skip if already `6.0.0-7.3.0`). Caps Sony updates at `6.0.0` while blocking `8.0.0+`. |
-| **Install Apps** | Android 15 • USB | **Untested** | Batch-install free open-source Remote Play clients and Portal tools (Portal Launcher, PS Portal Console [Chinese UI only], PeaSyo, Chiaki-ng Android Extended, PS5Upload, Moonlight, Artemis, Better xCloud, F-Droid, Obtainium) or local `.apk` files with update detection and a storage budget bar (`~6.3 GB`, or `~8.8 GB` with `/sdcard/Extra`). |
+| **Install Apps** | Android 15 • USB | **Untested** | Batch-install 11 free open-source Remote Play clients, emulators, and Portal tools (Portal Launcher, PeaSyo, Chiaki-ng Android Extended, PS5Upload, Moonlight, Artemis, Better xCloud, PPSSPP, Lemuroid, F-Droid, Obtainium) or local `.apk` files with update detection and a storage budget bar (`~6.3 GB`, or `~8.8 GB` with `/sdcard/Extra`). |
 | **Update Android 15** | Android 15 • USB | **Untested** | **Fastbootd Quick Update** (`--gsi --images`, flashes only `system` and `vbmeta_system`, keeps `/sdcard/Extra` and user data) or **Full Recovery OTA** (`--gsi --no-wipe`). Supports optional user-supplied `--widevine` L3 binary in Advanced Mode. |
 | **Revert to Stock Firmware** | Android 15 • USB | **Untested** | Builds a signed Sony `8.0.0` stock OTA (`--stock` only, keeps Q-HEN unlock/recovery and never exposes `--unpatched`). |
 | **Play Protect Certification** | Android 15 • USB | **Untested** | Reads your decimal GSF Android ID from `Checkin.xml`, pauses while you submit it to `google.com/android/uncertified/`, then triggers GMS check-in and clears old compliance caches. |
@@ -182,13 +186,14 @@ PortALL is a local GUI wrapper. All credit for the exploits, unlock tools, Andro
 - [qRemoteLan](https://github.com/hydraxis0/qRemoteLan) by hydraxis0
 - **Free & Open-Source Apps** (downloaded straight from each author's release page):
   - [Portal Launcher](https://github.com/kyozxx/Portal-Launcher) by kyozxx
-  - [PS Portal Console](https://github.com/Axixi2233/psportal-console) by Axixi2233 *(Chinese UI only)*
   - [PeaSyo](https://github.com/Geocld/PeaSyo-rs) by Geocld
   - [Chiaki-ng Android Extended](https://github.com/SalamiTheMan/chiaki-ng-android-extended) by SalamiTheMan
   - [PS5Upload](https://github.com/phantomptr/ps5upload) by phantomptr
   - [Moonlight](https://github.com/moonlight-stream/moonlight-android) by Moonlight Stream
   - [Artemis](https://github.com/ClassicOldSong/moonlight-android) by ClassicOldSong
   - [Better xCloud](https://github.com/redphx/better-xcloud-android) by redphx
+  - [PPSSPP](https://www.ppsspp.org/download/) by hrydgard
+  - [Lemuroid](https://github.com/Swordfish90/Lemuroid) by Swordfish90
   - [F-Droid](https://f-droid.org/) by F-Droid Project
   - [Obtainium](https://github.com/ImranR98/Obtainium) by ImranR98
 
