@@ -2812,7 +2812,7 @@ def _resolve_curl_bin():
 
 
 def http_get_json(url, headers=None, timeout=20):
-    hdrs = {"User-Agent": "PortALL/1.3"}
+    hdrs = {"User-Agent": "PortALL/1.4"}
     if headers:
         hdrs.update(headers)
     if _needs_curl_https(url):
@@ -2837,14 +2837,14 @@ def http_head_content_length(url, timeout=15):
         curl_bin = _resolve_curl_bin()
         if not curl_bin:
             return 0
-        cmd = [curl_bin, "-fsSIL", "--max-time", str(timeout), "-A", "PortALL/1.3", url]
+        cmd = [curl_bin, "-fsSIL", "--max-time", str(timeout), "-A", "PortALL/1.4", url]
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 5)
         if res.returncode == 0:
             matches = re.findall(r"(?i)^content-length:\s*(\d+)", res.stdout or "", re.M)
             if matches:
                 return int(matches[-1])
         return 0
-    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "PortALL/1.3"})
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "PortALL/1.4"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return int(resp.headers.get("Content-Length", "0") or "0")
 
@@ -3574,7 +3574,7 @@ class WizardEngine:
                 if label:
                     self.set_prep(True, f"Downloading {label} via curl...", "info")
                 proc = subprocess.Popen(
-                    [curl_bin, "-fSL", "-A", "PortALL/1.3", "-o", out_arg, url],
+                    [curl_bin, "-fSL", "-A", "PortALL/1.4", "-o", out_arg, url],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
                     text=True,
@@ -3597,7 +3597,7 @@ class WizardEngine:
                 if proc.returncode != 0:
                     raise RuntimeError(f"curl download failed (exit {proc.returncode}): {err_txt or url}")
             else:
-                req = urllib.request.Request(url, headers={"User-Agent": "PortALL/1.3"})
+                req = urllib.request.Request(url, headers={"User-Agent": "PortALL/1.4"})
                 with urllib.request.urlopen(req, timeout=60) as resp, tmp.open("wb") as out:
                     total = int(resp.headers.get("Content-Length", "0") or "0")
                     downloaded = 0

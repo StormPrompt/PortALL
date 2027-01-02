@@ -5,7 +5,7 @@ title PortALL: PlayStation Portal Local Web Wizard
 set "HERE=%~dp0"
 set "START_CMD=%~f0"
 set "PORTALL_PY=%HERE%portall.py"
-set "PORTALL_URL=https://raw.githubusercontent.com/StormPrompt/PortALL/main/portall.py"
+set "PORTALL_URL=https://github.com/StormPrompt/PortALL/releases/latest/download/portall.py"
 
 if exist "%PORTALL_PY%" goto :CHECK_ARGS
 echo [*] Downloading latest portall.py...
