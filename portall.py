@@ -4504,8 +4504,8 @@ class WizardEngine:
         if use_win_hotspot and pmode == "windows":
             self.set_banner(
                 "info",
-                "Starting Air-Gapped Windows Hotspot (Accept Admin UAC Prompt)",
-                "Starting Windows Mobile Hotspot with Forwarding=Disabled (100% offline air-gap, no router needed)...",
+                "Starting Air-Gapped Windows Hotspot (~10 sec)",
+                "Creating the 100% offline 'PortALL' hotspot with internet sharing disabled (no router needed)...",
             )
             self.log("Starting air-gapped Windows Mobile Hotspot (Forwarding=Disabled)...", "info")
             self.win_hotspot = WindowsOfflineHotspot(WORK_DIR, platform_mode="windows")
@@ -4732,8 +4732,8 @@ class WizardEngine:
         if use_wsl_hotspot:
             self.set_banner(
                 "info",
-                "Starting Air-Gapped Windows Hotspot for WSL2",
-                "Starting Windows Mobile Hotspot with Forwarding=Disabled (100% offline air-gap, no router needed)...",
+                "Starting Air-Gapped Windows Hotspot (~10 sec)",
+                "Creating the 100% offline 'PortALL' hotspot with internet sharing disabled (no router needed)...",
             )
             self.log("Starting air-gapped Windows Mobile Hotspot from WSL2 (Forwarding=Disabled)...", "info")
             self.win_hotspot = WindowsOfflineHotspot(WORK_DIR, platform_mode="wsl2")
@@ -6009,7 +6009,7 @@ class WizardEngine:
                 self.set_banner(
                     "success",
                     "Temporary Root Active!",
-                    "Portal Launcher and root ADB are running on your Portal with zero permanent changes (everything reverts on reboot). When finished, hold Power (~3s) -> Turn Off on your Portal before stopping the hotspot.",
+                    "Your apps and root ADB are running on your Portal with zero permanent changes (reverts cleanly on reboot).",
                 )
 
             elif mode == "unlock":
@@ -6674,6 +6674,15 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .proxy-field .pf-val { font-size: 0.94rem; font-weight: 700; color: #f8fafc; margin-top: 2px; font-family: ui-monospace, SFMono-Regular, monospace; word-break: break-word; }
   .proxy-field.hi { border-color: #60a5fa; background: rgba(37, 99, 235, 0.16); }
   .proxy-field.hi .pf-val { color: #bfdbfe; font-size: 1.02rem; }
+  .portal-field-list { display: flex; flex-direction: column; gap: 5px; margin-top: 11px; }
+  .portal-field-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 7px 12px; border-radius: 8px; background: rgba(15, 23, 42, 0.72); border: 1px solid var(--border); font-size: 0.88rem; }
+  .portal-field-row.hi { border-color: #60a5fa; background: rgba(37, 99, 235, 0.16); }
+  .portal-field-row.def { opacity: 0.72; background: rgba(15, 23, 42, 0.42); font-size: 0.82rem; }
+  .portal-field-row .pfr-lbl { color: var(--muted); font-weight: 600; }
+  .portal-field-row.hi .pfr-lbl { color: #dbeafe; }
+  .portal-field-row .pfr-val { font-family: ui-monospace, SFMono-Regular, monospace; font-weight: 700; color: #f8fafc; text-align: right; word-break: break-word; }
+  .portal-field-row.hi .pfr-val { color: #bfdbfe; font-size: 0.96rem; }
+  .portal-field-row.def .pfr-val { font-family: inherit; font-weight: 500; color: var(--muted); }
 
   .steps { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 0; margin-top: 10px; }
   .step { font-size: 0.77rem; padding: 4px 9px; border-radius: 999px; background: var(--inner); border: 1px solid var(--border); color: var(--muted); display: inline-flex; gap: 5px; align-items: center; }
@@ -7511,28 +7520,44 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <div class="live-stage-body" style="font-size: 0.91rem;" data-i18n-html="px_sub">
           On your Portal: <strong>Settings &rarr; Network &rarr; Set Up Internet Connection &rarr; scroll to the bottom &rarr; Set Up Manually</strong>.
         </div>
-        <div class="proxy-grid" style="grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); margin-top: 11px;">
-          <div class="proxy-field">
-            <div class="pf-lbl" data-i18n="px_ssid_lbl">1. SSID</div>
-            <div class="pf-val" id="pcSsid">PortALL</div>
+        <div class="portal-field-list" id="portalFieldList">
+          <div class="portal-field-row hi">
+            <span class="pfr-lbl" data-i18n="px_ssid_lbl">SSID</span>
+            <span class="pfr-val" id="pcSsid">PortALL</span>
           </div>
-          <div class="proxy-field">
-            <div class="pf-lbl" data-i18n="px_pwd_only_lbl">2. Password</div>
-            <div class="pf-val" id="pcPwdInfo" style="font-size: 0.92rem;">12345678</div>
+          <div class="portal-field-row">
+            <span class="pfr-lbl" data-i18n="px_sec_lbl">Security Method</span>
+            <span class="pfr-val" id="pcSec">WPA-Personal/WPA2-Personal</span>
           </div>
-          <div class="proxy-field hi">
-            <div class="pf-lbl" data-i18n="px_addr_only_lbl">3. Address</div>
-            <div class="pf-val" id="pcHostIp">192.168.137.1</div>
+          <div class="portal-field-row hi">
+            <span class="pfr-lbl" data-i18n="px_pwd_only_lbl">Password</span>
+            <span class="pfr-val" id="pcPwdInfo">12345678</span>
           </div>
-          <div class="proxy-field hi">
-            <div class="pf-lbl" data-i18n="px_port_lbl">4. Port Number</div>
-            <div class="pf-val" id="pcPort">8080</div>
+          <div class="portal-field-row def">
+            <span class="pfr-lbl" data-i18n="px_ip_lbl">IP Address Settings</span>
+            <span class="pfr-val" data-i18n="px_ip_def">Automatic (default)</span>
+          </div>
+          <div class="portal-field-row hi">
+            <span class="pfr-lbl" data-i18n="px_srv_lbl">Proxy Server</span>
+            <span class="pfr-val">Use</span>
+          </div>
+          <div class="portal-field-row hi">
+            <span class="pfr-lbl" data-i18n="px_addr_only_lbl">Address</span>
+            <span class="pfr-val" id="pcHostIp">192.168.137.1</span>
+          </div>
+          <div class="portal-field-row hi">
+            <span class="pfr-lbl" data-i18n="px_port_lbl">Port Number</span>
+            <span class="pfr-val" id="pcPort">8080</span>
+          </div>
+          <div class="portal-field-row def">
+            <span class="pfr-lbl" data-i18n="px_extra_lbl">Hidden Network &amp; Randomised MAC</span>
+            <span class="pfr-val" data-i18n="px_extra_def">Leave defaults (ON / OFF)</span>
           </div>
         </div>
-        <div class="live-stage-sub" style="color: #dbeafe; margin-top: 11px; line-height: 1.55;" data-i18n-html="px_portal_order">
-          Set <strong>Security Method &rarr; WPA-Personal/WPA2-Personal</strong> and <strong>Proxy Server &rarr; Use</strong> (leave IP, Hidden Network, and MAC at defaults), dismiss keyboard, scroll down, and tap <strong>Connect</strong>.
+        <div class="live-stage-sub" style="color: #dbeafe; margin-top: 11px; line-height: 1.55;" data-i18n-html="px_finish_line">
+          Then: dismiss keyboard &rarr; scroll down &rarr; tap <strong>Connect</strong>.
         </div>
-        <div class="live-stage-sub" style="color: var(--amber-text); margin-top: 7px;" data-i18n-html="px_tap_warn">
+        <div class="live-stage-sub" style="color: var(--amber-text); margin-top: 6px;" data-i18n-html="px_tap_warn">
           <strong>Tip:</strong> Do not tap the Wi-Fi name directly in the scan list. Always scroll to the bottom and use <strong>Set Up Manually</strong> so the proxy is saved.
         </div>
       </div>
@@ -7872,61 +7897,61 @@ const DRY_FLOWS = {
     {
       title: "Step 4 of 4: Reboot Into 6.0.0 & Continue",
       doHtml: "<strong>What you do:</strong> Let the <code>6.0.0</code> update install and reboot. Afterwards, forget your home Wi-Fi (or keep the proxy enabled) so the Portal stays on <code>6.0.0</code>, then click <strong>Stop Proxy</strong>.",
-      seeHtml: "<strong>What you'll see:</strong> Your Portal now shows version <code>6.0.0</code> in System Software Information and is ready for <strong>Try Apps Safely</strong> or <strong>Install Android 15</strong>.",
+      seeHtml: "<strong>What you'll see:</strong> Your Portal now shows version <code>6.0.0</code> in <strong>Device Information</strong> and is ready for <strong>Try Apps Safely</strong> or <strong>Install Android 15</strong>.",
       messupHtml: "<strong class='messup-head'>Watch out after updating</strong>Do not leave the Portal on unproxied home Wi-Fi afterwards or Sony may push <code>8.0.0+</code>.",
     },
   ],
   temp_root: [
     {
-      title: "Step 1 of 5: Start PortALL's Offline Hotspot / Proxy",
-      doHtml: "<strong>What you do:</strong> Pick any free apps you want (like <strong>Portal Launcher</strong>) and click <strong>Start Temporary Root</strong>. On Windows, PortALL starts a 100% air-gapped Wi-Fi hotspot right from your PC (no router needed).",
-      seeHtml: "<strong>What you'll see:</strong> PortALL shows a blue Wi-Fi &amp; Proxy card with your exact SSID and Proxy Address (for example, <code>192.168.137.1</code>, port <code>8080</code>).",
-      messupHtml: "<strong class='messup-head'>Watch out (where people mess up)</strong>Accept the Windows Admin UAC prompt so PortALL can disable internet sharing and open port <code>8080</code>.",
+      title: "Step 1 of 5: Start PortALL's Offline Hotspot",
+      doHtml: "<strong>What you do:</strong> Keep <strong>Portal Launcher</strong> checked (or pick extra apps) and click <strong>Start Offline Hotspot</strong>. PortALL creates a 100% air-gapped <code>PortALL</code> hotspot straight from your PC (no router needed).",
+      seeHtml: "<strong>What you'll see:</strong> PortALL starts the offline hotspot and shows the exact connection details for your Portal.",
+      messupHtml: "<strong class='messup-head'>Watch out (good to know)</strong>On Linux, your PC's regular Wi-Fi pauses while the hotspot runs and auto-restores on Stop. On Windows, pause any VPN like Tailscale first.",
     },
     {
-      title: "Step 2 of 5: Enter Proxy Settings on Your Portal",
-      doHtml: "<strong>What you do:</strong> On your Portal open <strong>Settings &rarr; Network &rarr; Set Up Internet Connection</strong>, scroll all the way to the <strong>bottom</strong>, tap <strong>Set Up Manually</strong>, enter the Wi-Fi name/password, set <strong>Proxy = Use</strong>, enter the PC IP and port <code>8080</code>, dismiss the keyboard, and tap <strong>Connect</strong>.",
-      mockHtml: `<strong style="color:#dbeafe; display:block; margin-bottom:6px;">Sample PortALL Screen (What You Will See Here):</strong>
-        <div class="proxy-grid" style="margin-top:0;">
-          <div class="proxy-field"><div class="pf-lbl">SSID</div><div class="pf-val">PortALL-Hotspot</div></div>
-          <div class="proxy-field"><div class="pf-lbl">Proxy Server</div><div class="pf-val">Use</div></div>
-          <div class="proxy-field hi"><div class="pf-lbl">Proxy Address</div><div class="pf-val">192.168.137.1</div></div>
-          <div class="proxy-field hi"><div class="pf-lbl">Port Number</div><div class="pf-val">8080</div></div>
+      title: "Step 2 of 5: Connect Your Portal Offline",
+      doHtml: "<strong>What you do:</strong> On Linux, just tap <strong><code>PortALL</code></strong> in your Portal's Wi-Fi list (no password, no proxy). On Windows, open <strong>Set Up Manually</strong> at the bottom of the Wi-Fi list and enter the <code>PortALL</code> / <code>12345678</code> / <code>192.168.137.1:8080</code> values shown.",
+      mockHtml: `<strong style="color:#dbeafe; display:block; margin-bottom:6px;">Sample PortALL Screen (Windows Set Up Manually):</strong>
+        <div class="portal-field-list" style="margin-top:0;">
+          <div class="portal-field-row hi"><span class="pfr-lbl">SSID</span><span class="pfr-val">PortALL</span></div>
+          <div class="portal-field-row hi"><span class="pfr-lbl">Password</span><span class="pfr-val">12345678</span></div>
+          <div class="portal-field-row hi"><span class="pfr-lbl">Proxy Server</span><span class="pfr-val">Use</span></div>
+          <div class="portal-field-row hi"><span class="pfr-lbl">Address / Port</span><span class="pfr-val">192.168.137.1 : 8080</span></div>
         </div>`,
-      seeHtml: "<strong>What you'll see:</strong> The Portal connects to your offline hotspot or LAN proxy and PortALL logs <code>Portal connected</code>.",
-      messupHtml: "<strong class='messup-head'>Watch out (#1 spot people mess up)</strong>Never tap your Wi-Fi name directly in the scan list! Tapping it skips the Proxy fields and lets Sony connect straight to the internet.",
+      seeHtml: "<strong>What you'll see:</strong> \"No internet\" on the Portal is completely normal. PortALL automatically advances to the next step as soon as your Portal joins.",
+      messupHtml: "<strong class='messup-head'>Watch out (#1 spot on Windows / Proxy)</strong>When using Windows Hotspot or LAN Proxy, scroll all the way to the <strong>bottom</strong> and use <strong>Set Up Manually</strong> so Proxy = Use is saved.",
     },
     {
-      title: "Step 3 of 5: Open the Browser & Tap Jailbreak",
-      doHtml: "<strong>What you do:</strong> Exit Settings on your Portal, tap the <strong>PS icon &rarr; Sign In Manually</strong> (or <strong>Legal Notices &rarr; Other Documents</strong>), and tap the <strong>Jailbreak</strong> button.",
-      seeHtml: "<strong>What you'll see:</strong> Instead of Sony's normal sign-in screen, you'll see a <strong>Jailbreak</strong> button. After ~10-30 seconds PortALL connects over wireless ADB and automatically restores your DualSense controls.",
-      messupHtml: "<strong class='messup-head'>Watch out (where people mess up)</strong>Tap <strong>Jailbreak</strong> only <strong>ONCE</strong> and wait. If the browser stalls after 60 seconds, hold Power (~3s) &rarr; Restart on the Portal and retry.",
+      title: "Step 3 of 5: Open the Jailbreak Page & Tap Once",
+      doHtml: "<strong>What you do:</strong> Press <strong>Circle (&cir;)</strong> back to the start screen (<em>\"To unlock, press the PS button\"</em>), press the <strong>PS button</strong> (or tap the PS icon), and tap <strong>Jailbreak</strong> once.",
+      seeHtml: "<strong>What you'll see:</strong> Instead of Sony's sign-in screen, you'll see a <strong>Jailbreak</strong> button. After ~30 seconds PortALL connects over wireless ADB and restores your DualSense controls automatically.",
+      messupHtml: "<strong class='messup-head'>Watch out (where people mess up)</strong>Tap <strong>Jailbreak</strong> only <strong>ONCE</strong> and keep hands off. If the browser stalls after 60s, hold Power (~3s) &rarr; Restart and click Try Again.",
     },
     {
       title: "Step 4 of 5: Launch Your Apps on Stock Firmware",
-      doHtml: "<strong>What you do:</strong> PortALL installs and launches your chosen apps automatically (like <strong>Portal Launcher</strong> for a controller-friendly home screen, plus streaming apps or emulators). You can also install or switch apps from PortALL's Active Session controls.",
+      doHtml: "<strong>What you do:</strong> PortALL installs and launches your chosen apps automatically (like <strong>Portal Launcher</strong> for a controller-friendly home screen, plus streaming apps or emulators). You can install or uninstall apps anytime under <strong>Manage Apps</strong>.",
       seeHtml: "<strong>What you'll see:</strong> Your app opens on the Portal with working DualSense buttons, triggers, and PlayStation Link audio.",
       messupHtml: "<strong class='messup-head'>Watch out (good to know)</strong>Stock <code>6.0.0-7.3.0</code> has no Android home bar. Installing <strong>Portal Launcher</strong> makes switching apps effortless with the DualSense.",
     },
     {
       title: "Step 5 of 5: Turn Off Cleanly When Done",
-      doHtml: "<strong>What you do:</strong> When finished playing, hold the Portal's <strong>Power</strong> button (~2-3 seconds) and tap <strong>Turn Off</strong>. Only after the Portal is powered off, click <strong>Stop Hotspot / Stop Proxy</strong> in PortALL.",
-      seeHtml: "<strong>What you'll see:</strong> Next time you power on the Portal, root is completely gone and Sony's stock software boots normally (your installed APKs stay saved on storage for next time).",
+      doHtml: "<strong>What you do:</strong> When finished playing, hold the Portal's <strong>Power</strong> button (~3 seconds) and tap <strong>Turn Off</strong>. Wait for the screen to go black (PortALL detects it and turns the Stop button green), then click <strong>Stop Hotspot</strong>.",
+      seeHtml: "<strong>What you'll see:</strong> Next time you power on the Portal, root is completely gone and Sony's stock software boots normally.",
       messupHtml: "<strong class='messup-head'>Watch out before clicking Stop</strong>Always turn off the Portal <strong>BEFORE</strong> stopping PortALL's hotspot/proxy, so the Portal cannot auto-join saved home Wi-Fi and download Sony <code>8.0.0+</code>.",
     },
   ],
   unlock: [
     {
       title: "Step 1 of 6: Prepare Offline Files While Online",
-      doHtml: "<strong>What you do:</strong> Click <strong>1. First-Time Setup</strong> and <strong>2. Prepare Offline Cache</strong> on Home while your PC has internet. PortALL downloads Q-HEN, Sony's <code>8.0.0.pup</code>, and Google's Android 15 GSI directly from their official sources.",
+      doHtml: "<strong>What you do:</strong> Click <strong>1. First-Time Setup</strong> and <strong>2. Prepare Offline Cache</strong> while your PC has internet. PortALL downloads Q-HEN, Sony's <code>8.0.0.pup</code>, and Google's Android 15 GSI directly from their official sources.",
       seeHtml: "<strong>What you'll see:</strong> Both Setup buttons turn green with checkmarks (<code>✓ Ready</code>). After this, you don't need internet for the unlock itself.",
-      messupHtml: "<strong class='messup-head'>Watch out (where people mess up)</strong>Original <strong>16 GB</strong> Portals on <strong>7.3.0 or earlier</strong> only. Check <em>Settings &rarr; System &rarr; System Software &rarr; System Software Information</em> first.",
+      messupHtml: "<strong class='messup-head'>Watch out (where people mess up)</strong>Original <strong>16 GB</strong> Portals on <strong>7.3.0 or earlier</strong> only. Check <em>Settings &rarr; System &rarr; System Software &rarr; Device Information</em> first.",
     },
     {
       title: "Step 2 of 6: Connect Portal Offline & Trigger Jailbreak",
-      doHtml: "<strong>What you do:</strong> Connect your Portal via <strong>Set Up Manually</strong> (bottom of Wi-Fi list) to PortALL's offline hotspot/proxy, open <strong>PS icon &rarr; Sign In Manually</strong>, and tap <strong>Jailbreak</strong> ONCE.",
-      seeHtml: "<strong>What you'll see:</strong> PortALL logs <code>Portal connected</code> and <code>SHELL_OK</code>, then automatically starts the offline decrypt step.",
-      messupHtml: "<strong class='messup-head'>Watch out (#1 spot people mess up)</strong>Never tap your Wi-Fi name directly in the scan list. Always scroll to the bottom and use <strong>Set Up Manually</strong>.",
+      doHtml: "<strong>What you do:</strong> Connect your Portal to PortALL's offline hotspot, press <strong>Circle (&cir;)</strong> back to the start screen, press the <strong>PS button</strong> (or tap the PS icon), and tap <strong>Jailbreak</strong> ONCE.",
+      seeHtml: "<strong>What you'll see:</strong> PortALL advances automatically through each step, connects over wireless root ADB, and starts the offline decrypt.",
+      messupHtml: "<strong class='messup-head'>Watch out (where people mess up)</strong>Tap <strong>Jailbreak</strong> only <strong>ONCE</strong> and keep hands off. On Windows/Proxy mode, always use <strong>Set Up Manually</strong> at the bottom of the Wi-Fi list.",
     },
     {
       title: "Step 3 of 6: Automatic Offline Decrypt (~5-10 min)",
@@ -8327,10 +8352,6 @@ function renderGuidedWizard() {
         <button type="button" class="secondary small" onclick="guidedJump('version')">${esc(t("btn_back"))}</button>
       </div>
       <div class="subtitle">${esc(t("g_a15_pick_short"))}</div>
-      <div class="messup-box" style="margin-top: 10px;">
-        <strong class="messup-head">${esc(t("g_a15_usb_head"))}</strong>
-        ${t("g_a15_usb_body")}
-      </div>
       <div class="g-big-grid cols-2">
         ${a15Tools.map(item => `
           <button type="button" class="g-big-btn ${item.spanFull ? "span-full" : ""}" onclick="openSetup('${item.id}')">
@@ -8464,8 +8485,19 @@ function stepDryPreview(delta) {
 
 function renderDryPreview() {
   const steps = DRY_FLOWS[dryMode] || [];
-  const st = steps[dryIdx];
+  let st = steps[dryIdx];
   if (!st) return;
+  const pmode = (preflight && preflight.platform_mode) || "linux";
+  if (dryMode === "temp_root" && dryIdx === 1 && pmode === "linux") {
+    st = {
+      title: "Step 2 of 5: Tap 'PortALL' Wi-Fi on Your Portal",
+      doHtml: "<strong>What you do:</strong> On your Portal open <strong>Settings &rarr; Network &rarr; Set Up Internet Connection</strong> and tap <strong><code>PortALL</code></strong> (no password and no proxy needed on Linux).",
+      mockHtml: `<strong style="color:#dbeafe; display:block; margin-bottom:4px;">Sample PortALL Screen (Linux Offline Hotspot):</strong>
+        On your Portal: open <strong>Settings &rarr; Network &rarr; Set Up Internet Connection</strong> and tap <strong><code>PortALL</code></strong>.`,
+      seeHtml: "<strong>What you'll see:</strong> \"No internet\" on the Portal is completely normal. PortALL automatically advances to the next step as soon as your Portal joins.",
+      messupHtml: "<strong class='messup-head'>Watch out (good to know)</strong>Your PC's regular Wi-Fi pauses while <code>PortALL</code> runs and reconnects automatically as soon as you stop it.",
+    };
+  }
   const tabS = document.getElementById("dryTabSafe");
   const tabT = document.getElementById("dryTabTemp");
   const tabU = document.getElementById("dryTabUnlock");
@@ -9033,11 +9065,68 @@ function syncGuidedConnBar() {
   }
 }
 
+function syncWinFirewallBox() {
+  const winNet = (preflight && preflight.win_net) || {};
+  const wslFwBox = document.getElementById("wslFirewallBox");
+  const wslFwTxt = document.getElementById("wslFirewallCmdText");
+  const wslFwHead = document.getElementById("wslFirewallHeading");
+  const wslFwSub = document.getElementById("wslFirewallSub");
+  const btnAutoWin = document.getElementById("btnAutoWinNet");
+  const pmode = (preflight && preflight.platform_mode) || "linux";
+  const isSimple = (currentUiMode !== "advanced");
+  const proxyModes = (pmode === "windows") ? ["temp_root"] : ["safe_update_600", "temp_root", "unlock"];
+  const baseApplicable = !!winNet.applicable && proxyModes.includes(setupMode);
+  const usingNativeWinHotspot = (pmode === "windows" && !optUseProxy);
+  const showWinNet = baseApplicable && (!isSimple || (!!winNet.needs_fix && !usingNativeWinHotspot));
+  if (!wslFwBox || !wslFwTxt) return;
+  wslFwBox.classList.toggle("hidden", !showWinNet);
+  if (!showWinNet) return;
+  wslFwTxt.textContent = winNet.fix_cmd || (preflight && preflight.wsl_firewall_cmd) || "";
+  if (!winNet.needs_fix) {
+    wslFwBox.style.borderColor = "var(--sage-border)";
+    wslFwBox.style.background = "var(--sage-bg)";
+    if (wslFwHead) {
+      wslFwHead.style.color = "var(--sage-text)";
+      wslFwHead.textContent = "✓ Windows Proxy & Firewall Ready (TCP 8080)";
+    }
+    if (wslFwSub) {
+      wslFwSub.style.color = "#d6f2e2";
+      wslFwSub.innerHTML = winNet.nat_mode
+        ? `Windows Firewall and WSL2 NAT port-forwarding (<code>${esc(winNet.win_lan_ip || "LAN")}:8080</code> &rarr; WSL) are active. Ready to connect your Portal!`
+        : `Windows Firewall allows local-network Portal connections on TCP port <code>8080</code>.`;
+    }
+    if (btnAutoWin) {
+      btnAutoWin.className = "secondary small";
+      btnAutoWin.textContent = "Re-apply (UAC)";
+    }
+  } else {
+    wslFwBox.style.borderColor = "var(--amber-border)";
+    wslFwBox.style.background = "var(--amber-bg)";
+    if (wslFwHead) {
+      wslFwHead.style.color = "var(--amber-text)";
+      wslFwHead.textContent = winNet.nat_mode
+        ? "One-Time Windows Setup Needed (Proxy Port-Forward & Firewall 8080)"
+        : "One-Time Windows Firewall Rule Needed (TCP 8080)";
+    }
+    if (wslFwSub) {
+      wslFwSub.style.color = "#f8e5ba";
+      wslFwSub.innerHTML = winNet.nat_mode
+        ? `Click <strong>Allow Proxy &amp; Firewall (1-Click)</strong> and accept the Windows Admin prompt so your Portal can reach WSL2 over Wi-Fi (works on Windows 10 &amp; 11 with zero reboot).`
+        : `Click <strong>Allow Proxy &amp; Firewall (1-Click)</strong> and accept the Windows Admin prompt so your Portal can connect to PortALL on port <code>8080</code>.`;
+    }
+    if (btnAutoWin) {
+      btnAutoWin.className = "small";
+      btnAutoWin.textContent = "Allow Proxy & Firewall (1-Click)";
+    }
+  }
+}
+
 function setUseProxy(flag) {
   optUseProxy = !!flag;
   document.getElementById("choice-conn-ap").classList.toggle("selected", !optUseProxy);
   document.getElementById("choice-conn-proxy").classList.toggle("selected", optUseProxy);
   syncGuidedConnBar();
+  syncWinFirewallBox();
   refreshProxyPreview();
   renderSetupMessupBox();
   syncWifiDropNotice();
@@ -9233,56 +9322,9 @@ function openSetup(mode) {
   btn.disabled = isNativeBlocked;
 
   const winNet = (preflight && preflight.win_net) || {};
-  const wslFwBox = document.getElementById("wslFirewallBox");
-  const wslFwTxt = document.getElementById("wslFirewallCmdText");
-  const wslFwHead = document.getElementById("wslFirewallHeading");
-  const wslFwSub = document.getElementById("wslFirewallSub");
-  const btnAutoWin = document.getElementById("btnAutoWinNet");
   const proxyModes = (pmode === "windows") ? ["temp_root"] : ["safe_update_600", "temp_root", "unlock"];
-  const showWinNet = !!winNet.applicable && proxyModes.includes(mode);
-  if (wslFwBox && wslFwTxt) {
-    wslFwBox.classList.toggle("hidden", !showWinNet);
-    if (showWinNet) {
-      wslFwTxt.textContent = winNet.fix_cmd || (preflight && preflight.wsl_firewall_cmd) || "";
-      if (!winNet.needs_fix) {
-        wslFwBox.style.borderColor = "var(--sage-border)";
-        wslFwBox.style.background = "var(--sage-bg)";
-        if (wslFwHead) {
-          wslFwHead.style.color = "var(--sage-text)";
-          wslFwHead.textContent = "✓ Windows Proxy & Firewall Ready (TCP 8080)";
-        }
-        if (wslFwSub) {
-          wslFwSub.style.color = "#d6f2e2";
-          wslFwSub.innerHTML = winNet.nat_mode
-            ? `Windows Firewall and WSL2 NAT port-forwarding (<code>${esc(winNet.win_lan_ip || "LAN")}:8080</code> &rarr; WSL) are active. Ready to connect your Portal!`
-            : `Windows Firewall allows local-network Portal connections on TCP port <code>8080</code>.`;
-        }
-        if (btnAutoWin) {
-          btnAutoWin.className = "secondary small";
-          btnAutoWin.textContent = "Re-apply (UAC)";
-        }
-      } else {
-        wslFwBox.style.borderColor = "var(--amber-border)";
-        wslFwBox.style.background = "var(--amber-bg)";
-        if (wslFwHead) {
-          wslFwHead.style.color = "var(--amber-text)";
-          wslFwHead.textContent = winNet.nat_mode
-            ? "One-Time Windows Setup Needed (Proxy Port-Forward & Firewall 8080)"
-            : "One-Time Windows Firewall Rule Needed (TCP 8080)";
-        }
-        if (wslFwSub) {
-          wslFwSub.style.color = "#f8e5ba";
-          wslFwSub.innerHTML = winNet.nat_mode
-            ? `Click <strong>Allow Proxy &amp; Firewall (1-Click)</strong> and accept the Windows Admin prompt so your Portal can reach WSL2 over Wi-Fi (works on Windows 10 &amp; 11 with zero reboot).`
-            : `Click <strong>Allow Proxy &amp; Firewall (1-Click)</strong> and accept the Windows Admin prompt so your Portal can connect to PortALL on port <code>8080</code>.`;
-        }
-        if (btnAutoWin) {
-          btnAutoWin.className = "small";
-          btnAutoWin.textContent = "Allow Proxy & Firewall (1-Click)";
-        }
-      }
-    }
-  }
+  const showWinNet = !!winNet.applicable && proxyModes.includes(mode) && (!isSimple || (!!winNet.needs_fix && !(pmode === "windows" && !optUseProxy)));
+  syncWinFirewallBox();
   const isWinHotspotPlatform = (pmode === "windows" || pmode === "wsl2");
   const forceProxyPlatform = (pmode === "macos");
   if (pmode === "wsl2" && mode === "safe_update_600") {
@@ -10475,14 +10517,19 @@ const I18N = {
     px_saved: "Saved Across Reboots",
     px_badge_win_hs: "100% Offline (Air-Gapped)",
     px_sub: "On your Portal: <strong>Settings &rarr; Network &rarr; Set Up Internet Connection &rarr; scroll to the bottom &rarr; Set Up Manually</strong>.",
-    px_ssid_lbl: "1. SSID",
-    px_pwd_only_lbl: "2. Password",
-    px_addr_only_lbl: "3. Address",
-    px_sec_lbl: "Security",
+    px_ssid_lbl: "SSID",
+    px_pwd_only_lbl: "Password",
+    px_addr_only_lbl: "Address",
+    px_sec_lbl: "Security Method",
+    px_ip_lbl: "IP Address Settings",
+    px_ip_def: "Automatic (default)",
     px_pwd_lbl: "Password & IP / DNS",
     px_srv_lbl: "Proxy Server",
     px_addr_lbl: "Proxy Address",
-    px_port_lbl: "4. Port Number",
+    px_port_lbl: "Port Number",
+    px_extra_lbl: "Hidden Network & Randomised MAC",
+    px_extra_def: "Leave defaults (ON / OFF)",
+    px_finish_line: "Then: dismiss keyboard &rarr; scroll down &rarr; tap <strong>Connect</strong>.",
     px_portal_order: "Set <strong>Security Method &rarr; WPA-Personal/WPA2-Personal</strong> and <strong>Proxy Server &rarr; Use</strong> (leave IP, Hidden Network, and MAC at defaults), dismiss keyboard, scroll down, and tap <strong>Connect</strong>.",
     px_tap_warn: "<strong>Tip:</strong> Do not tap the Wi-Fi name directly in the scan list. Always scroll to the bottom and use <strong>Set Up Manually</strong> so the proxy is saved.",
     ap_title: "Connect Your PlayStation Portal to This Hotspot",
@@ -10803,14 +10850,19 @@ const I18N = {
     px_saved: "再起動後も保持",
     px_badge_win_hs: "完全オフライン（エアギャップ）",
     px_sub: "Portal で <strong>設定 &rarr; ネットワーク &rarr; インターネット接続を設定 &rarr; 一番下の「手動設定」</strong> を開いてください。",
-    px_ssid_lbl: "1. SSID",
-    px_pwd_only_lbl: "2. パスワード",
-    px_addr_only_lbl: "3. アドレス",
-    px_sec_lbl: "セキュリティ",
+    px_ssid_lbl: "SSID",
+    px_pwd_only_lbl: "パスワード",
+    px_addr_only_lbl: "アドレス",
+    px_sec_lbl: "セキュリティ方式",
+    px_ip_lbl: "IP アドレス設定",
+    px_ip_def: "自動（初期値）",
     px_pwd_lbl: "パスワード・IP / DNS",
     px_srv_lbl: "プロキシサーバー",
     px_addr_lbl: "プロキシアドレス",
-    px_port_lbl: "4. ポート番号",
+    px_port_lbl: "ポート番号",
+    px_extra_lbl: "非公開ネットワーク・ランダム MAC",
+    px_extra_def: "初期値のまま（ON / OFF）",
+    px_finish_line: "入力後：キーボードを閉じる &rarr; 下へスクロール &rarr; <strong>接続</strong> をタップ。",
     px_portal_order: "<strong>セキュリティ方式 &rarr; WPA-Personal/WPA2-Personal</strong>、<strong>プロキシサーバー &rarr; 使う</strong> に設定し（IP・非公開ネットワーク・MAC は初期値のまま）、キーボードを閉じて下へスクロールし <strong>接続</strong> をタップしてください。",
     px_tap_warn: "<strong>ヒント：</strong> 一覧から Wi-Fi 名を直接タップせず、必ず一番下の <strong>手動設定</strong> から入力してプロキシを適用してください。",
     ap_title: "PlayStation Portal をこのホットスポットに接続してください",
@@ -11131,14 +11183,19 @@ const I18N = {
     px_saved: "Se guarda al reiniciar",
     px_badge_win_hs: "100% Sin conexión (Aislado)",
     px_sub: "En tu Portal: <strong>Ajustes &rarr; Red &rarr; Configurar conexión a Internet &rarr; baja al final &rarr; Configurar manualmente</strong>.",
-    px_ssid_lbl: "1. SSID",
-    px_pwd_only_lbl: "2. Contraseña",
-    px_addr_only_lbl: "3. Dirección",
-    px_sec_lbl: "Seguridad",
+    px_ssid_lbl: "SSID",
+    px_pwd_only_lbl: "Contraseña",
+    px_addr_only_lbl: "Dirección",
+    px_sec_lbl: "Método de seguridad",
+    px_ip_lbl: "Ajustes de dirección IP",
+    px_ip_def: "Automático (por defecto)",
     px_pwd_lbl: "Contraseña e IP / DNS",
     px_srv_lbl: "Servidor Proxy",
     px_addr_lbl: "Dirección Proxy",
-    px_port_lbl: "4. Número de puerto",
+    px_port_lbl: "Número de puerto",
+    px_extra_lbl: "Red oculta y MAC aleatoria",
+    px_extra_def: "Dejar por defecto (ON / OFF)",
+    px_finish_line: "Luego: cierra el teclado &rarr; baja &rarr; toca <strong>Conectar</strong>.",
     px_portal_order: "Pon <strong>Método de seguridad &rarr; WPA-Personal/WPA2-Personal</strong> y <strong>Servidor proxy &rarr; Usar</strong> (deja IP, Red oculta y MAC por defecto), cierra el teclado, baja y toca <strong>Conectar</strong>.",
     px_tap_warn: "<strong>Consejo:</strong> No toques el nombre Wi-Fi directamente en la lista. Baja siempre hasta el final y usa <strong>Configurar manualmente</strong> para guardar el proxy.",
     ap_title: "Conecta tu PlayStation Portal a este Hotspot",
@@ -11459,14 +11516,19 @@ const I18N = {
     px_saved: "Conservé au redémarrage",
     px_badge_win_hs: "100% Hors-ligne (Isolé)",
     px_sub: "Sur votre Portal : <strong>Paramètres &rarr; Réseau &rarr; Configurer la connexion Internet &rarr; tout en bas &rarr; Configurer manuellement</strong>.",
-    px_ssid_lbl: "1. SSID",
-    px_pwd_only_lbl: "2. Mot de passe",
-    px_addr_only_lbl: "3. Adresse",
-    px_sec_lbl: "Sécurité",
+    px_ssid_lbl: "SSID",
+    px_pwd_only_lbl: "Mot de passe",
+    px_addr_only_lbl: "Adresse",
+    px_sec_lbl: "Méthode de sécurité",
+    px_ip_lbl: "Paramètres d'adresse IP",
+    px_ip_def: "Automatique (par défaut)",
     px_pwd_lbl: "Mot de passe & IP / DNS",
     px_srv_lbl: "Serveur Proxy",
     px_addr_lbl: "Adresse Proxy",
-    px_port_lbl: "4. Numéro de port",
+    px_port_lbl: "Numéro de port",
+    px_extra_lbl: "Réseau masqué et MAC aléatoire",
+    px_extra_def: "Laisser par défaut (ON / OFF)",
+    px_finish_line: "Ensuite : fermez le clavier &rarr; descendez &rarr; touchez <strong>Se connecter</strong>.",
     px_portal_order: "Réglez <strong>Méthode de sécurité &rarr; WPA-Personal/WPA2-Personal</strong> et <strong>Serveur proxy &rarr; Utiliser</strong> (laissez IP, Réseau masqué et MAC par défaut), fermez le clavier, descendez et touchez <strong>Se connecter</strong>.",
     px_tap_warn: "<strong>Astuce :</strong> Ne touchez pas directement le nom Wi-Fi dans la liste. Descendez toujours tout en bas et utilisez <strong>Configurer manuellement</strong> pour enregistrer le proxy.",
     ap_title: "Connectez votre PlayStation Portal à ce Hotspot",
@@ -11787,14 +11849,19 @@ const I18N = {
     px_saved: "Tự lưu sau khi khởi động lại",
     px_badge_win_hs: "100% Offline (Cách ly hoàn toàn)",
     px_sub: "Trên Portal: <strong>Cài đặt &rarr; Mạng &rarr; Thiết lập kết nối Internet &rarr; kéo xuống cuối &rarr; Thiết lập thủ công</strong>.",
-    px_ssid_lbl: "1. SSID",
-    px_pwd_only_lbl: "2. Mật khẩu",
-    px_addr_only_lbl: "3. Địa chỉ",
-    px_sec_lbl: "Bảo mật",
+    px_ssid_lbl: "SSID",
+    px_pwd_only_lbl: "Mật khẩu",
+    px_addr_only_lbl: "Địa chỉ",
+    px_sec_lbl: "Phương thức bảo mật",
+    px_ip_lbl: "Cài đặt địa chỉ IP",
+    px_ip_def: "Tự động (mặc định)",
     px_pwd_lbl: "Mật khẩu & IP / DNS",
     px_srv_lbl: "Máy chủ Proxy",
     px_addr_lbl: "Địa chỉ Proxy",
-    px_port_lbl: "4. Số cổng",
+    px_port_lbl: "Số cổng",
+    px_extra_lbl: "Mạng ẩn & Địa chỉ MAC ngẫu nhiên",
+    px_extra_def: "Giữ mặc định (BẬT / TẮT)",
+    px_finish_line: "Sau đó: ẩn bàn phím &rarr; kéo xuống &rarr; chạm <strong>Kết nối</strong>.",
     px_portal_order: "Chọn <strong>Phương thức bảo mật &rarr; WPA-Personal/WPA2-Personal</strong> và <strong>Máy chủ Proxy &rarr; Sử dụng</strong> (giữ nguyên mặc định IP, Mạng ẩn và MAC), ẩn bàn phím, kéo xuống rồi chạm <strong>Kết nối</strong>.",
     px_tap_warn: "<strong>Mẹo:</strong> Không chạm trực tiếp vào tên Wi-Fi trong danh sách. Luôn kéo xuống cuối và chọn <strong>Thiết lập thủ công</strong> để lưu proxy.",
     ap_title: "Kết nối PlayStation Portal vào Hotspot này",
@@ -12115,14 +12182,19 @@ const I18N = {
     px_saved: "重启后仍会保留",
     px_badge_win_hs: "100% 离线（物理隔离）",
     px_sub: "在 Portal 上进入 <strong>设置 &rarr; 网络 &rarr; 设置互联网连接 &rarr; 滑到最底部 &rarr; 手动设置</strong>。",
-    px_ssid_lbl: "1. SSID",
-    px_pwd_only_lbl: "2. 密码",
-    px_addr_only_lbl: "3. 地址",
-    px_sec_lbl: "安全性",
+    px_ssid_lbl: "SSID",
+    px_pwd_only_lbl: "密码",
+    px_addr_only_lbl: "地址",
+    px_sec_lbl: "安全方式",
+    px_ip_lbl: "IP 地址设置",
+    px_ip_def: "自动（默认）",
     px_pwd_lbl: "密码与 IP / DNS",
     px_srv_lbl: "代理服务器",
     px_addr_lbl: "代理地址",
-    px_port_lbl: "4. 端口号",
+    px_port_lbl: "端口号",
+    px_extra_lbl: "隐藏网络与随机 MAC 地址",
+    px_extra_def: "保持默认（开 / 关）",
+    px_finish_line: "然后：收起键盘 &rarr; 滑到底部 &rarr; 点击 <strong>连接</strong>。",
     px_portal_order: "将 <strong>安全方式 &rarr; WPA-Personal/WPA2-Personal</strong> 且 <strong>代理服务器 &rarr; 使用</strong>（IP、隐藏网络和 MAC 保持默认），收起键盘后滑到底部点击 <strong>连接</strong>。",
     px_tap_warn: "<strong>提示：</strong> 请勿在列表中直接点击 Wi-Fi 名称。务必滑到最底部使用 <strong>手动设置</strong>，代理才会生效。",
     ap_title: "请将 PlayStation Portal 连接到此热点",
@@ -12511,6 +12583,12 @@ async function pollState() {
         document.getElementById("pcSsid").textContent = wi.connected_wifi && wi.ssid
           ? wi.ssid
           : "Your router's Wi-Fi name";
+        const secEl = document.getElementById("pcSec");
+        if (secEl) {
+          secEl.textContent = wi.is_win_hotspot
+            ? "WPA-Personal/WPA2-Personal"
+            : (wi.connected_wifi && wi.security ? wi.security : "WPA-Personal/WPA2-Personal");
+        }
         const pwdEl = document.getElementById("pcPwdInfo");
         if (pwdEl) {
           pwdEl.textContent = wi.passphrase
