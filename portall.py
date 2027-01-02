@@ -3388,6 +3388,7 @@ class WizardEngine:
                 out_lines.append(text)
                 self.log(text, "live")
 
+        exited_at = None
         try:
             while True:
                 if self.cancel_event.is_set():
@@ -3396,8 +3397,13 @@ class WizardEngine:
                 try:
                     chunk = chunk_q.get(timeout=0.25)
                 except queue.Empty:
-                    if proc.poll() is not None and not reader_t.is_alive():
-                        break
+                    if proc.poll() is not None:
+                        if not reader_t.is_alive():
+                            break
+                        if exited_at is None:
+                            exited_at = time.monotonic()
+                        elif (time.monotonic() - exited_at) >= 0.6:
+                            break
                     continue
                 if chunk is None:
                     break
@@ -3591,7 +3597,7 @@ class WizardEngine:
                             if total > 0:
                                 tot_mb = total / (1024 * 1024)
                                 pct = int((downloaded * 100) / total)
-                                self.set_prep(True, f"Downloading {label}: {mb:.1f} / {tot_mb:.1f} MB ({pct}%)", "info")
+                                self.set_prep(True, f"Downloading {label}: {pct}% ({mb:.0f} / {tot_mb:.0f} MB)", "info")
                             else:
                                 self.set_prep(True, f"Downloading {label}: {mb:.1f} MB", "info")
         except Exception:
@@ -4298,7 +4304,7 @@ class WizardEngine:
                 files = find_cached_files()
                 if not files["pup"]:
                     pup_dest = CACHE_DIR / "PS_Portal_remote_player_8.0.0.pup"
-                    self._download_file(PUP_800_URL, pup_dest, label="Sony 8.0.0 PUP (PlayStation CDN)", check_prep_cancel=True)
+                    self._download_file(PUP_800_URL, pup_dest, label="Sony 8.0.0 Firmware", check_prep_cancel=True)
                 if not files["gsi"]:
                     cfg = QHEN_DIR / "host/qhen_ota_build/src/gsi/config.rs"
                     if not cfg.is_file():
@@ -4309,7 +4315,7 @@ class WizardEngine:
                         raise RuntimeError("Could not find default Android 15 GSI URL in config.rs.")
                     gsi_url = m.group(1)
                     gsi_name = pathlib.Path(urllib.parse.urlparse(gsi_url).path).name
-                    self._download_file(gsi_url, CACHE_DIR / gsi_name, label=f"Android 15 GSI ({gsi_name})", check_prep_cancel=True)
+                    self._download_file(gsi_url, CACHE_DIR / gsi_name, label="Android 15 GSI", check_prep_cancel=True)
                 exploit_dir = QHEN_DIR / "psportal-6.0.0-root"
                 if QHEN_DIR.is_dir() and not exploit_dir.is_dir():
                     self._run_prep_cmd(
@@ -4431,7 +4437,27 @@ class WizardEngine:
 
     def stage_exploit(self):
         self.set_milestone("stage", "active")
-        self.run_cmd(self.adb_cmd("start-server", usb=False, include_serial=False), stream=False)
+        self.set_banner(
+            "info",
+            "Preparing Session...",
+            "Starting local ADB and staging the browser exploit...",
+        )
+        start_cmd = self.adb_cmd("start-server", usb=False, include_serial=False)
+        self.log(f"$ {' '.join(str(c) for c in start_cmd)}", "cmd")
+        adb_env = os.environ.copy()
+        adb_env.update(adb_env_for_cmd(start_cmd))
+        try:
+            subprocess.run(
+                [str(c) for c in start_cmd],
+                env=adb_env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=(os.name != "nt"),
+                timeout=20,
+                check=False,
+            )
+        except Exception as exc:
+            self.log(f"adb start-server note: {exc}", "warn")
         pub_key = HOME / ".android/adbkey.pub"
         for _ in range(10):
             if pub_key.is_file():
@@ -8375,7 +8401,7 @@ function renderGuidedWizard() {
       unlock: t("g_punlock"),
       safe_update_600: t("m_safe_title"),
     };
-    const previewHtml = `<button type="button" class="secondary small" onclick="openDryPreview('${p}')">${esc(t("g_preview_steps"))}</button>`;
+    const previewHtml = `<button type="button" class="secondary small" id="btnGuidedPreview" onclick="openDryPreview('${p}')">${esc(t("g_preview_steps"))}</button>`;
 
     const setupBtnLbl = r.isNative
       ? (r.setupReady ? t("btn_setup_native_ready") : t("btn_setup_native"))
@@ -8444,6 +8470,7 @@ function renderGuidedWizard() {
           <span class="prep-text"></span>
           <button class="danger small hidden prep-cancel" onclick="cancelPrep()">${esc(t("cancel"))}</button>
         </div>
+        <div class="subtitle hidden" id="guidedPreviewTip" style="margin: -2px 2px 0; font-size: 0.8rem; color: #93c5fd;">${t("g_preview_while_dl")}</div>
         <div class="g-phase ${prepReady ? "ready" : ""}">
           <div class="g-phase-head">
             <div class="row" style="gap: 8px; align-items: center;">
@@ -10373,6 +10400,7 @@ const I18N = {
     g_cfg_begin: "Configure & begin",
     g_finish_prep_first: "Complete Step 2 Prepare first",
     g_preview_steps: "Preview Steps",
+    g_preview_while_dl: "Tip: Great time to click <strong>Preview Steps</strong> above while files download (your download keeps running in the background).",
     g_continue: "Continue →",
     g_switch_path: "← Switch Path",
     g_follow_3: "Follow these 3 steps in order: Preview, Prepare, then Start.",
@@ -10707,6 +10735,7 @@ const I18N = {
     g_cfg_begin: "設定して開始",
     g_finish_prep_first: "先にステップ2の準備を完了してください",
     g_preview_steps: "手順をプレビュー",
+    g_preview_while_dl: "ヒント：ダウンロード中に上の <strong>手順をプレビュー</strong> を確認できます（ダウンロードは裏で続行されます）。",
     g_continue: "次へ進む →",
     g_switch_path: "← 方法を変更",
     g_follow_3: "プレビュー → 準備 → 開始 の順に進めてください。",
@@ -11041,6 +11070,7 @@ const I18N = {
     g_cfg_begin: "Configurar e iniciar",
     g_finish_prep_first: "Completa el Paso 2 Preparar primero",
     g_preview_steps: "Ver pasos",
+    g_preview_while_dl: "Consejo: Buen momento para abrir <strong>Ver pasos</strong> arriba mientras se descargan los archivos (la descarga sigue en segundo plano).",
     g_continue: "Continuar →",
     g_switch_path: "← Cambiar ruta",
     g_follow_3: "Sigue estos 3 pasos en orden: Vista previa, Preparar y Empezar.",
@@ -11375,6 +11405,7 @@ const I18N = {
     g_cfg_begin: "Configurer et lancer",
     g_finish_prep_first: "Terminez d'abord l'étape 2 Préparer",
     g_preview_steps: "Aperçu des étapes",
+    g_preview_while_dl: "Astuce : Profitez du téléchargement pour consulter <strong>Aperçu des étapes</strong> ci-dessus (le téléchargement continue en arrière-plan).",
     g_continue: "Continuer →",
     g_switch_path: "← Changer d'option",
     g_follow_3: "Suivez ces 3 étapes dans l'ordre : Aperçu, Préparer, puis Démarrer.",
@@ -11709,6 +11740,7 @@ const I18N = {
     g_cfg_begin: "Cấu hình & chạy",
     g_finish_prep_first: "Hoàn thành Bước 2 Chuẩn bị trước",
     g_preview_steps: "Xem các bước",
+    g_preview_while_dl: "Mẹo: Bạn có thể bấm <strong>Xem các bước</strong> ở trên trong lúc tải (quá trình tải vẫn chạy ngầm bình thường).",
     g_continue: "Tiếp tục →",
     g_switch_path: "← Đổi lộ trình",
     g_follow_3: "Làm lần lượt 3 bước: Xem trước, Chuẩn bị, rồi Bắt đầu.",
@@ -12043,6 +12075,7 @@ const I18N = {
     g_cfg_begin: "配置并开始",
     g_finish_prep_first: "请先完成第 2 步准备",
     g_preview_steps: "预览步骤",
+    g_preview_while_dl: "提示：下载期间正好可以点击上方 <strong>预览步骤</strong> 提前熟悉流程（下载会在后台继续运行）。",
     g_continue: "继续 →",
     g_switch_path: "← 切换方案",
     g_follow_3: "请按顺序完成这 3 步：预览、准备、开始。",
@@ -12373,6 +12406,11 @@ async function pollState() {
       guidedState.path === "unlock" ? (rGuided.setupReady && rGuided.cacheReady) : rGuided.setupReady
     );
     syncPrepBar("prepBarGuided", guidedPrepDone ? "" : s.prep_msg, s.prep_tone, s.prep_busy);
+    const btnGPrev = document.getElementById("btnGuidedPreview");
+    const tipGPrev = document.getElementById("guidedPreviewTip");
+    const encouragePrev = !!(s.prep_busy && guidedState.stage === "launchpad");
+    if (btnGPrev) btnGPrev.className = encouragePrev ? "small" : "secondary small";
+    if (tipGPrev) tipGPrev.classList.toggle("hidden", !encouragePrev);
     syncPrepBar("prepBarQrl", s.prep_msg, s.prep_tone, s.prep_busy);
     const btnGuardAct = document.getElementById("btnSetupGuardAction");
     if (btnGuardAct) btnGuardAct.disabled = !!s.prep_busy;
