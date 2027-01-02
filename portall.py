@@ -1401,6 +1401,22 @@ def resolve_fastboot_bin(prefer_windows=False, platform_mode=None):
     return shutil.which("fastboot")
 
 
+def _is_proc_tcp_port_listening(port, proc_paths=("/proc/net/tcp", "/proc/net/tcp6")):
+    """Non-blocking check via /proc/net/tcp{,6} whether a local TCP port is in LISTEN (0A) state."""
+    hex_port = f":{int(port):04X}"
+    for p in proc_paths:
+        try:
+            with open(p, encoding="utf-8") as fh:
+                next(fh, None)
+                for line in fh:
+                    parts = line.split()
+                    if len(parts) >= 4 and parts[3].upper() == "0A" and parts[1].upper().endswith(hex_port):
+                        return True
+        except OSError:
+            continue
+    return False
+
+
 def adb_env_for_cmd(cmd, platform_mode=None):
     """Build subprocess env overrides: prevent MSYS2/devkitPro path mangling on Windows .exe and isolate WSL2 adb."""
     env = {}
@@ -4435,20 +4451,58 @@ class WizardEngine:
                     f"ADB push verification failed for {local_path.name}: Portal received {remote_sz2} bytes instead of {expected} bytes."
                 )
 
-    def stage_exploit(self):
-        self.set_milestone("stage", "active")
-        self.set_banner(
-            "info",
-            "Preparing Session...",
-            "Starting local ADB and staging the browser exploit...",
-        )
-        start_cmd = self.adb_cmd("start-server", usb=False, include_serial=False)
-        self.log(f"$ {' '.join(str(c) for c in start_cmd)}", "cmd")
+    def _ensure_adb_server(self):
+        """Ensure ~/.android/adbkey.pub exists and the local wireless ADB daemon is listening (WSL2-safe)."""
+        pmode = detect_platform_mode()
+        adb_dir = HOME / ".android"
+        priv_key = adb_dir / "adbkey"
+        pub_key = adb_dir / "adbkey.pub"
+        base_cmd = self.adb_cmd("start-server", usb=False, include_serial=False)
+        adb_bin = str(base_cmd[0])
         adb_env = os.environ.copy()
-        adb_env.update(adb_env_for_cmd(start_cmd))
+        adb_env.update(adb_env_for_cmd(base_cmd, platform_mode=pmode))
+
+        if not pub_key.is_file():
+            adb_dir.mkdir(parents=True, exist_ok=True)
+            key_arg = to_windows_path(priv_key) if (sys.platform in ("cygwin", "msys") and is_windows_exe(adb_bin)) else str(priv_key)
+            try:
+                subprocess.run(
+                    [adb_bin, "keygen", key_arg],
+                    env=adb_env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                    check=False,
+                )
+            except Exception:
+                pass
+
+        if pmode == "wsl2":
+            port_i = int(WSL_ADB_PORT)
+            if not _is_proc_tcp_port_listening(port_i):
+                self.log(f"$ {adb_bin} -P {WSL_ADB_PORT} nodaemon server (detached WSL2 daemon)", "cmd")
+                try:
+                    subprocess.Popen(
+                        [adb_bin, "-P", WSL_ADB_PORT, "nodaemon", "server"],
+                        env=adb_env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                except Exception as exc:
+                    self.log(f"WSL2 adb daemon note: {exc}", "warn")
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    if _is_proc_tcp_port_listening(port_i):
+                        break
+                    time.sleep(0.1)
+            return
+
+        self.log(f"$ {' '.join(str(c) for c in base_cmd)}", "cmd")
         try:
             subprocess.run(
-                [str(c) for c in start_cmd],
+                [str(c) for c in base_cmd],
                 env=adb_env,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -4458,6 +4512,15 @@ class WizardEngine:
             )
         except Exception as exc:
             self.log(f"adb start-server note: {exc}", "warn")
+
+    def stage_exploit(self):
+        self.set_milestone("stage", "active")
+        self.set_banner(
+            "info",
+            "Preparing Session...",
+            "Starting local ADB and staging the browser exploit...",
+        )
+        self._ensure_adb_server()
         pub_key = HOME / ".android/adbkey.pub"
         for _ in range(10):
             if pub_key.is_file():
