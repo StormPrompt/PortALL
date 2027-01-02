@@ -1709,14 +1709,17 @@ def build_native_mitmdump_args(mitm_bin, addon_path, conf_dir, local_port, proxy
         rf"#~m ^GET$#(?i)^https?://({signin_re}(?::\d+)?)(/api/authz/v3/oauth/authorize(?:/.*)?(?:\?.*)?|/?(?:\?.*)?)$#{base}/__page/\1\2",
         rf"#~m ^HEAD$#(?i)^https?://({signin_re}(?::\d+)?)(/api/authz/v3/oauth/authorize(?:/.*)?(?:\?.*)?|/?(?:\?.*)?)$#{base}/__page/\1\2",
     ]
+    use_win_paths = sys.platform in ("cygwin", "msys") and is_windows_exe(mitm_bin)
+    addon_arg = to_windows_path(addon_path) if use_win_paths else str(addon_path)
+    conf_arg = to_windows_path(conf_dir) if use_win_paths else str(conf_dir)
     args = [
         str(mitm_bin),
         "-p", str(proxy_port),
         "--mode", "regular",
         "--showhost",
         "--emudhra",
-        "-s", str(addon_path),
-        "--set", f"confdir={conf_dir}",
+        "-s", addon_arg,
+        "--set", f"confdir={conf_arg}",
         "--set", "connection_strategy=lazy",
         "--set", "upstream_cert=false",
         "--set", "flow_detail=0",
