@@ -749,10 +749,11 @@ def detect_platform_mode():
 
 
 def parse_netsh_wlan_output(text):
-    """Parse Windows 'netsh.exe wlan show interfaces' output (never reads passwords)."""
+    """Parse Windows 'netsh.exe wlan show interfaces' output across Windows locales (never reads passwords)."""
     state = ""
     ssid = ""
     auth = ""
+    has_bssid = False
     for raw in (text or "").splitlines():
         line = raw.strip()
         if not line or ":" not in line:
@@ -760,13 +761,18 @@ def parse_netsh_wlan_output(text):
         k, v = line.split(":", 1)
         kl = k.strip().lower()
         val = v.strip()
-        if kl == "state":
+        if kl in ("state", "status", "tillstånd", "état", "estado", "状態", "状态"):
             state = val.lower()
         elif kl == "ssid":
             ssid = val
-        elif kl == "authentication":
+        elif kl in ("bssid", "ap bssid") and re.match(r"^[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}$", val):
+            has_bssid = True
+        elif any(tok in kl for tok in ("authentication", "authentifizierung", "autentisering", "authentification", "autenticación", "認証", "身份验证")):
             auth = val
-    if not ssid or (state and state not in ("connected", "verbunden")):
+    connected_states = ("connected", "verbunden", "ansluten", "connecté", "conectado", "接続されました", "已连接")
+    if not ssid:
+        return {"connected_wifi": False, "ssid": "", "security": ""}
+    if state and state not in connected_states and not has_bssid:
         return {"connected_wifi": False, "ssid": "", "security": ""}
     al = auth.lower()
     if "wpa3" in al:
@@ -775,7 +781,7 @@ def parse_netsh_wlan_output(text):
         sec = "WPA2-PSK"
     elif "wpa" in al:
         sec = "WPA-PSK"
-    elif "open" in al or "offen" in al or "none" in al:
+    elif "open" in al or "offen" in al or "öppen" in al or "none" in al:
         sec = "None (Open)"
     else:
         sec = auth or "WPA2-PSK"
@@ -4838,6 +4844,21 @@ class WizardEngine:
             )
             with self.lock:
                 self.use_proxy = True
+                self.proxy_addr = f"{hs_info['ap_ip']}:8080"
+                self.wifi_info = {
+                    "connected_wifi": True,
+                    "ssid": hs_info["ssid"],
+                    "passphrase": hs_info.get("passphrase", ""),
+                    "security": "WPA-Personal/WPA2-Personal",
+                    "is_win_hotspot": True,
+                }
+            self.set_milestone("ap", "done")
+            self.set_milestone("portal", "active")
+            self.set_banner(
+                "info",
+                f"Action on Portal: Join Air-Gapped Hotspot '{hs_info['ssid']}' (Proxy {hs_info['ap_ip']}:8080)",
+                "Enter the exact Wi-Fi & Proxy values shown in the card below under 'Set Up Manually' (at the bottom of your Portal's Wi-Fi list).",
+            )
         elif use_proxy:
             self.set_banner(
                 "info",
@@ -4916,7 +4937,39 @@ class WizardEngine:
                     self.log("No SHELL_OK after 65s since tapping Jailbreak. If the Portal browser froze, hold Power to reboot the Portal and try again.", "warn")
                 now_loop = time.time()
                 if (
+                    use_wsl_hotspot
+                    and self.win_hotspot
+                    and self.portal_ip
+                    and exploit_started_at is None
+                    and not shell_ok
+                    and (now_loop - last_sta_check) >= 2.5
+                ):
+                    last_sta_check = now_loop
+                    cnt = self.win_hotspot.get_client_count()
+                    if cnt is not None and cnt > 0:
+                        miss_sta_count = 0
+                        with self.lock:
+                            self._ap_sta_seen_once = True
+                            self.portal_wifi_connected = True
+                    elif cnt == 0 and self._ap_sta_seen_once:
+                        miss_sta_count += 1
+                        if miss_sta_count >= 2:
+                            miss_sta_count = 0
+                            with self.lock:
+                                self.portal_ip = ""
+                                self.portal_wifi_connected = False
+                                self.exploit_stage = "wait_wifi"
+                                self.exploit_stage_since = time.time()
+                                self.live_progress = ""
+                            index_seen_at = None
+                            exploit_started_at = None
+                            warned_stall = False
+                            self.set_milestone("exploit", "pending")
+                            self.set_milestone("portal", "active")
+                            self.log("Device disconnected from Windows Hotspot; waiting for Portal to connect...", "warn")
+                if (
                     not use_proxy
+                    and not use_wsl_hotspot
                     and self.ap_iface
                     and self.portal_ip
                     and exploit_started_at is None
@@ -4976,7 +5029,8 @@ class WizardEngine:
                         self.set_milestone("ap", "done")
                         self.set_milestone("portal", "active")
                     m_proxy = re.search(r"Configure HTTP proxy on Portal:\s*(\S+)", line)
-                    if m_proxy:
+                    m_proxy_fallback = re.search(r"HTTP proxy listening on port\s+(\d+)", line)
+                    if m_proxy or m_proxy_fallback:
                         if hs_info:
                             addr = f"{hs_info['ap_ip']}:8080"
                             wifi = {
@@ -4987,7 +5041,7 @@ class WizardEngine:
                                 "is_win_hotspot": True,
                             }
                         else:
-                            addr = m_proxy.group(1)
+                            addr = m_proxy.group(1) if m_proxy else f"{detect_lan_ipv4()}:{m_proxy_fallback.group(1)}"
                             if detect_platform_mode() == "wsl2":
                                 win_lan = detect_lan_ipv4(platform_mode="wsl2")
                                 if win_lan and not win_lan.startswith("127."):
@@ -5843,7 +5897,7 @@ class WizardEngine:
                 "On Windows 11, run PortALL inside WSL2 Ubuntu (no Live USB reboot needed), or boot a Linux Mint 27 Live USB."
             )
         use_proxy = bool(options.get("use_proxy", False))
-        if pmode == "wsl2" and mode in ("safe_update_600", "temp_root", "unlock") and not use_proxy:
+        if pmode == "wsl2" and mode == "safe_update_600" and not use_proxy:
             use_proxy = True
             options = {**options, "use_proxy": True}
         update_method = options.get("update_method", "sideload")
